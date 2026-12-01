@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using RatEye;
 using RatEye.Diagnostics;
 using RatStash;
@@ -18,8 +19,13 @@ static int RunBenchmark(string[] arguments)
 {
 	Dictionary<string, string> options = ParseOptions(arguments);
 	string fixtureDirectory = GetOption(options, "fixtures", "RATEYE_FIXTURES");
-	string itemsPath = GetOption(options, "items", "RATEYE_ITEMS");
-	string localePath = GetOption(options, "locale", "RATEYE_LOCALE");
+	string projectedItemsPath = GetOption(options, "projected-items", "RATEYE_PROJECTED_ITEMS", required: false);
+	string itemsPath = projectedItemsPath.Length == 0
+		? GetOption(options, "items", "RATEYE_ITEMS")
+		: projectedItemsPath;
+	string localePath = projectedItemsPath.Length == 0
+		? GetOption(options, "locale", "RATEYE_LOCALE")
+		: "";
 	string iconsPath = GetOption(options, "icons", "RATEYE_ICONS", required: false);
 	string trainedDataPath = GetOption(options, "traineddata", "RATEYE_TRAINEDDATA", required: false);
 
@@ -27,7 +33,7 @@ static int RunBenchmark(string[] arguments)
 		return Fail($"Fixture directory does not exist: {fixtureDirectory}");
 	if (!File.Exists(itemsPath))
 		return Fail($"Item database does not exist: {itemsPath}");
-	if (!File.Exists(localePath))
+	if (projectedItemsPath.Length == 0 && !File.Exists(localePath))
 		return Fail($"Locale database does not exist: {localePath}");
 
 	string[] manifestPaths = Directory.GetFiles(
@@ -38,15 +44,31 @@ static int RunBenchmark(string[] arguments)
 	if (manifestPaths.Length == 0)
 		return Fail($"No *.ratdiag.json manifests found under {fixtureDirectory}");
 
-	Database database = Database.FromFile(itemsPath, false, localePath);
+	Database database = projectedItemsPath.Length == 0
+		? Database.FromFile(itemsPath, false, localePath)
+		: ProjectedCatalog.Load(itemsPath);
 	List<BenchmarkCaseReport> cases = new();
 	foreach (
 		string manifestPath in manifestPaths.OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
 	)
 	{
+		JObject document = JObject.Parse(File.ReadAllText(manifestPath));
 		ScanReplayManifest manifest =
-			JsonConvert.DeserializeObject<ScanReplayManifest>(File.ReadAllText(manifestPath))
+			document.ToObject<ScanReplayManifest>()
 			?? throw new InvalidDataException($"Unable to deserialize {manifestPath}");
+		if (document.TryGetValue("inventoryTargets", StringComparison.OrdinalIgnoreCase, out JToken? targets))
+		{
+			cases.AddRange(InventorySuite.Run(
+				manifest,
+				ValidateImagePath(fixtureDirectory, manifestPath, manifest),
+				Path.GetRelativePath(fixtureDirectory, manifestPath),
+				targets,
+				document.Value<float?>("minimumDetectionConfidence") ?? 0f,
+				CreateConfig(manifest.Configuration, iconsPath, trainedDataPath),
+				database
+			));
+			continue;
+		}
 
 		cases.Add(
 			RunCase(
@@ -79,17 +101,12 @@ static int RunBenchmark(string[] arguments)
 	Console.WriteLine(
 		$"Expected-result matches: {matched}/{asserted} asserted; {cases.Count - asserted} unasserted"
 	);
+	foreach (var outcome in cases.Where(result => result.Outcome != null).GroupBy(result => result.Outcome))
+		Console.WriteLine($"  {outcome.Key}: {outcome.Count()}");
 	return cases.Any(result => result.MatchesExpected == false) ? 2 : 0;
 }
 
-static BenchmarkCaseReport RunCase(
-	string fixtureDirectory,
-	string manifestPath,
-	ScanReplayManifest manifest,
-	Database database,
-	string iconsPath,
-	string trainedDataPath
-)
+static string ValidateImagePath(string fixtureDirectory, string manifestPath, ScanReplayManifest manifest)
 {
 	if (manifest.SchemaVersion != ScanReplayManifest.CurrentSchemaVersion)
 		throw new InvalidDataException(
@@ -115,6 +132,19 @@ static BenchmarkCaseReport RunCase(
 	if (!File.Exists(imagePath))
 		throw new FileNotFoundException("Replay image was not found.", imagePath);
 
+	return imagePath;
+}
+
+static BenchmarkCaseReport RunCase(
+	string fixtureDirectory,
+	string manifestPath,
+	ScanReplayManifest manifest,
+	Database database,
+	string iconsPath,
+	string trainedDataPath
+)
+{
+	string imagePath = ValidateImagePath(fixtureDirectory, manifestPath, manifest);
 	Config config = CreateConfig(manifest.Configuration, iconsPath, trainedDataPath);
 	using RatEyeEngine engine = new(config, database);
 	using Bitmap image = new(imagePath);
@@ -347,6 +377,10 @@ internal sealed class BenchmarkCaseReport
 	public List<BenchmarkDetection> Detections { get; set; } = new();
 	public Dictionary<string, double> StageMilliseconds { get; set; } = new();
 	public bool? MatchesExpected { get; set; }
+	[JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+	public string? Outcome { get; set; }
+	[JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+	public string? AcceptedItemId { get; set; }
 }
 
 internal sealed class BenchmarkDetection

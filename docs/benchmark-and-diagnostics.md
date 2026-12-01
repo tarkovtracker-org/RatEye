@@ -84,6 +84,30 @@ such as marker search, OCR
 preprocessing/recognition, item matching, inventory grid detection/parsing,
 icon template matching, and `icon.ocr_verify`.
 
+## Replaying multiple targets in one inventory image
+
+An inventory replay can add an `inventoryTargets` array to its manifest. Each
+target has a stable `id` and bitmap-relative integer coordinates `x` and `y`.
+Use `expectedItemIds: ["item-id"]` to assert an exact match and
+`expectedItemIds: []` to assert that no result is accepted. Omit the field to
+report the detection without scoring it. The runner reuses the same inventory
+and writes one result per target.
+
+Set `minimumDetectionConfidence` to the host's acceptance floor (the default is
+0). The report preserves the raw candidate and reports whether the host would
+accept it. Misses, wrong item IDs and false positives on empty cells count as
+failures. Separate the correct item count from the correct rejection count
+when comparing runs.
+
+The benchmark also accepts `--projected-items <path>` in place of `--items` and
+`--locale`. Supply a frozen JSON array of item objects with `id`, `name`,
+`shortName`, `width`, `height` and `backgroundColor` fields. This lets the
+benchmark use the same item data as the host without a live catalog fetch.
+Keep the icon bundle, trained data, catalog and manifest fixed across runs.
+
+See the [Junk box replay](../benchmarks/junk-box/README.md) for a real screenshot
+case and the command to run it.
+
 ## Fixture contribution guidance
 
 - Prefer Escape from Tarkov's screenshot key so overlays are excluded and

@@ -535,6 +535,47 @@ public class OpenCvPipelineTests
 		Assert.Empty(engine.Config.IconManager.StaticIcons);
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Inventory_ocr_reads_a_full_width_title_without_the_adjacent_slot(bool highlighted)
+	{
+		using Bitmap source = new(250, 150);
+		using (Graphics graphics = Graphics.FromImage(source))
+		{
+			graphics.Clear(System.Drawing.Color.Black);
+			using Pen grid = new(System.Drawing.Color.FromArgb(73, 81, 84));
+			if (highlighted)
+			{
+				using SolidBrush hover = new(System.Drawing.Color.FromArgb(90, 90, 90));
+				graphics.FillRectangle(hover, 11, 36, 84, 84);
+			}
+			else
+				graphics.DrawRectangle(grid, 11, 36, 84, 84);
+			graphics.DrawRectangle(grid, 95, 36, 84, 84);
+			graphics.FillRectangle(Brushes.Black, 13, 39, 78, 18);
+			using Font font = new(FontFamily.GenericSansSerif, 12, FontStyle.Bold, GraphicsUnit.Pixel);
+			graphics.DrawString("MedicalTools", font, Brushes.White, 14, 40);
+			graphics.DrawString("Bolts", font, Brushes.White, 99, 40);
+		}
+
+		string missingIcons = Path.Combine(Path.GetTempPath(), "RatEye-no-icons-" + Guid.NewGuid());
+		Config config = CreateProcessingConfig(optimizeHighlighted: highlighted);
+		config.PathConfig.StaticIcons = missingIcons;
+		config.PathConfig.TrainedData = Path.Combine(AppContext.BaseDirectory, "Data", "traineddata", "fast");
+		config.ProcessingConfig.Scale = 4f / 3f;
+		config.ProcessingConfig.IconConfig.UseStaticIcons = true;
+		config.ProcessingConfig.IconConfig.ScanRotatedIcons = false;
+		RatStash.Item expected = new() { Id = "tools", ShortName = "MedicalTools", Width = 1, Height = 1 };
+		RatStash.Item neighbor = new() { Id = "bolts", ShortName = "Bolts", Width = 1, Height = 1 };
+		using RatEyeEngine engine = new(config, RatStash.Database.FromItems([expected, neighbor]));
+		using var inventory = engine.NewInventory(source);
+		var icon = inventory.LocateIcon(new Vector2(53, 79));
+		Assert.NotNull(icon);
+		Assert.Equal(expected.Id, icon.Item?.Id);
+		Assert.Equal(Vector2.Zero, icon.ItemPosition);
+	}
+
 	[Fact]
 	public void Low_confidence_icon_verification_skips_ocr_when_secondary_traineddata_is_missing()
 	{

@@ -328,7 +328,14 @@ namespace RatEye.Processing
 					continue;
 
 				var iconImage = image.Crop(topLeft.X, topLeft.Y, size.X, size.Y);
-				_icons.Add(new Icon(iconImage, topLeft, size, _config, ownsIcon: true));
+				_icons.Add(new Icon(
+					iconImage,
+					topLeft,
+					size,
+					_config,
+					ownsIcon: true,
+					slotBounds: GetRelativeSlotBounds(rect, paddedRect.X, paddedRect.Y)
+				));
 			}
 		}
 
@@ -537,6 +544,7 @@ namespace RatEye.Processing
 				if (_icons.Any(i => i.Position == topLeft))
 					return false;
 
+				var slot = new Rect(topLeft, size);
 				// Expand the rect by a small bit to make sure the icon is included
 				var scaledSlotSize = (int)_config.ProcessingConfig.ScaledSlotSize;
 				var scaledSlotSizeVec = new Vector2(scaledSlotSize, scaledSlotSize);
@@ -544,7 +552,14 @@ namespace RatEye.Processing
 				size += scaledSlotSizeVec / 4;
 
 				var icon = image.Crop(topLeft.X, topLeft.Y, size.X, size.Y);
-				_icons.Add(new Icon(icon, topLeft, size, _config, ownsIcon: true));
+				_icons.Add(new Icon(
+					icon,
+					topLeft,
+					size,
+					_config,
+					ownsIcon: true,
+					slotBounds: GetRelativeSlotBounds(slot, Math.Max(0, topLeft.X), Math.Max(0, topLeft.Y))
+				));
 				return true;
 			}
 
@@ -613,7 +628,8 @@ namespace RatEye.Processing
 
 			for (var i = 0; i < _boundingBoxes.Count; i++)
 			{
-				var bb = _boundingBoxes[i];
+			var slot = _boundingBoxes[i];
+			var bb = slot;
 				if (!bb.Contains(position))
 					continue;
 
@@ -651,13 +667,17 @@ namespace RatEye.Processing
 					iconPosition,
 					iconSize,
 					_config,
-					ownsIcon: true
+				ownsIcon: true,
+				slotBounds: GetRelativeSlotBounds(slot, region.X, region.Y)
 				);
 				_icons.Add(icon);
 				return icon;
 			}
 			return null;
 		}
+
+	private static System.Drawing.Rectangle GetRelativeSlotBounds(Rect slot, int cropX, int cropY) =>
+		new(slot.X - cropX, slot.Y - cropY, slot.Width, slot.Height);
 
 		/// <summary>
 		/// Inventory destructor
