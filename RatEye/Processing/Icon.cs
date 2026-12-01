@@ -17,7 +17,9 @@ namespace RatEye.Processing
 	public class Icon : IDisposable
 	{
 		private const float OcrVerificationThreshold = 0.7f;
-		private const float InventoryOcrVerificationThreshold = 0.8f;
+		private const float InventoryOcrVerificationThreshold = 0.85f;
+		private const float StrongTemplateConfidence = 0.8f;
+		private const float MinimumOcrConfidenceForOverride = 0.75f;
 		private static readonly Regex OcrShortNameSanitizer = new(@"[^\p{L}\p{N} \-.]");
 
 		private readonly Config _config;
@@ -27,6 +29,8 @@ namespace RatEye.Processing
 		private Bitmap _scaledIcon;
 		private Item _item;
 		private ItemExtraInfo _itemExtraInfo;
+		private double _bestTemplateConfidence;
+		private Dictionary<string, (Item Item, Vector2 Position, bool Rotated)> _tiedTemplates;
 		private float _detectionConfidence;
 		private Vector2 _itemPosition;
 		private bool _rotated;
@@ -188,6 +192,15 @@ namespace RatEye.Processing
 							if (IconConfig.ScanRotatedIcons)
 								TemplateMatch(true);
 							VerifyLowConfidenceTemplateMatchWithOcr();
+							if (_tiedTemplates != null)
+							{
+								// No evidence distinguished the remaining best candidates.
+								_item = null;
+								_detectionConfidence = 0;
+								_itemPosition = Vector2.Zero;
+								_rotated = false;
+								_tiedTemplates = null;
+							}
 						}
 						else if (IconConfig.ScanMode == Config.Processing.Icon.ScanModes.OCR)
 							OCR();
@@ -234,20 +247,23 @@ namespace RatEye.Processing
 			var iconManager = _config.IconManager;
 			var iconSlotSize = IconSlotSize();
 			var slotSize = rotated ? new Vector2(iconSlotSize.Y, iconSlotSize.X) : iconSlotSize;
-			(string match, float confidence, Vector2 pos) result = default;
-			Item matchedItem = null;
-			int matchedTemplateHeight = 0;
 			iconManager.EnsureStaticIconsLoaded(slotSize);
 			iconManager.StaticIconsLock.EnterReadLock();
 			try
 			{
 				if (iconManager.StaticIcons.TryGetValue(slotSize, out var icons))
 				{
-					result = TemplateMatchSub(source, icons);
-					if (result.confidence > _detectionConfidence)
+					var (confidence, matches) = FindBestTemplates(source, icons);
+					if (confidence >= _bestTemplateConfidence)
 					{
-						matchedItem = iconManager.GetItem(result.match);
-						matchedTemplateHeight = icons[result.match].Rows;
+						foreach (var (key, position) in matches)
+						{
+							Item item = iconManager.GetItem(key);
+							if (item != null)
+								RecordTemplateMatch(
+									item, confidence, MapTemplatePosition(position, icons[key].Rows, rotated), rotated
+								);
+						}
 					}
 				}
 			}
@@ -256,72 +272,81 @@ namespace RatEye.Processing
 				iconManager.StaticIconsLock.ExitReadLock();
 			}
 
-			if (!(result.confidence > _detectionConfidence))
-			{
-				Timings.RecordSince(
-					rotated ? "icon.template_match_rotated" : "icon.template_match",
-					started
-				);
-				return;
-			}
-
-			_rotated = rotated;
-			// The source was rotated 90 degrees counter-clockwise, which maps an unrotated
-			// pixel (x, y) to (y, W - 1 - x). A template matched at (rx, ry) with height th
-			// therefore starts at (W - ry - th, rx) in the unrotated crop. Swapping to
-			// (ry, rx) was only right when the padding around the item was symmetric.
-			Vector2 unrotatedPosition = rotated
-				? new Vector2(_scaledIcon.Width - result.pos.Y - matchedTemplateHeight, result.pos.X)
-				: result.pos;
-			float scale = _config.ProcessingConfig.Scale;
-			// Round rather than truncate when mapping back to screen pixels.
-			_itemPosition = new Vector2(
-				(int)Math.Round(unrotatedPosition.X * scale),
-				(int)Math.Round(unrotatedPosition.Y * scale)
-			);
-			_detectionConfidence = result.confidence;
-			_item = matchedItem;
-			_itemExtraInfo = null;
 			Timings.RecordSince(
 				rotated ? "icon.template_match_rotated" : "icon.template_match",
 				started
 			);
 		}
 
-		private (string match, float confidence, Vector2 pos) TemplateMatchSub(
+		private Vector2 MapTemplatePosition(Vector2 position, int templateHeight, bool rotated)
+		{
+			// A 90-degree counter-clockwise rotation maps an original pixel (x, y) to
+			// (y, W - 1 - x), so the inverse origin includes the template height.
+			Vector2 unrotatedPosition = rotated
+				? new Vector2(_scaledIcon.Width - position.Y - templateHeight, position.X)
+				: position;
+			float scale = _config.ProcessingConfig.Scale;
+			return new Vector2(
+				(int)Math.Round(unrotatedPosition.X * scale),
+				(int)Math.Round(unrotatedPosition.Y * scale)
+			);
+		}
+
+		private void RecordTemplateMatch(Item item, double confidence, Vector2 position, bool rotated)
+		{
+			if (confidence > _bestTemplateConfidence)
+			{
+				_bestTemplateConfidence = confidence;
+				_detectionConfidence = (float)confidence;
+				_tiedTemplates = null;
+				_item = item;
+				_itemExtraInfo = null;
+				_itemPosition = position;
+				_rotated = rotated;
+			}
+			else if (item.Id != _item.Id)
+			{
+				_tiedTemplates ??= new Dictionary<string, (Item, Vector2, bool)>(StringComparer.Ordinal)
+				{
+					[_item.Id] = (_item, _itemPosition, _rotated),
+				};
+				if (!_tiedTemplates.ContainsKey(item.Id))
+					_tiedTemplates.Add(item.Id, (item, position, rotated));
+			}
+		}
+
+		private (double Confidence, List<(string Key, Vector2 Position)> Matches) FindBestTemplates(
 			Mat source,
 			Dictionary<string, Mat> icons
 		)
 		{
-			var bestMatch = "";
-			var confidence = 0f;
-			var position = Vector2.Zero;
+			double bestConfidence = 0;
+			var bestMatches = new List<(string, Vector2)>();
 
 			Parallel.ForEach(
 				icons,
 				icon =>
 				{
-					using var matches = source.MatchTemplate(
-						icon.Value,
-						TemplateMatchModes.SqDiffNormed
-					);
-					matches.MinMaxLoc(out var minVal, out _, out var minLoc, out _);
+					using var matches = source.MatchTemplate(icon.Value, TemplateMatchModes.SqDiffNormed);
+					matches.MinMaxLoc(out var distance, out _, out var position, out _);
+					double confidence = 1 - distance;
+					if (!(confidence > 0))
+						return;
 
 					lock (_sync)
 					{
-						minVal = 1 - minVal;
-						if (!(minVal > confidence))
-							return;
-						confidence = (float)minVal;
-						bestMatch = icon.Key;
-						position = new Vector2(minLoc);
-						//Logger.LogDebugMat(icon.Value, $"icon/conf-{confidence}.png");
-						//Logger.LogDebugMat(matches, $"icon/match-conf-{confidence}.png");
+						if (confidence > bestConfidence)
+						{
+							bestConfidence = confidence;
+							bestMatches.Clear();
+						}
+						if (confidence == bestConfidence)
+							bestMatches.Add((icon.Key, new Vector2(position)));
 					}
 				}
 			);
 
-			return (bestMatch, confidence, position);
+			return (bestConfidence, bestMatches);
 		}
 
 		/// <summary>
@@ -421,7 +446,7 @@ namespace RatEye.Processing
 			float threshold = _slotBounds.HasValue
 				? InventoryOcrVerificationThreshold
 				: OcrVerificationThreshold;
-			if (_detectionConfidence >= threshold)
+			if (_tiedTemplates == null && _detectionConfidence >= threshold)
 				return;
 
 			var tesseractLanguage = GetTesseractLanguage();
@@ -431,44 +456,34 @@ namespace RatEye.Processing
 			long started = ProcessingTimings.Start();
 			try
 			{
-				using Bitmap title = GetVerificationTitle();
-				if (title == null)
-					return;
-
-				using var titleMat = title.ToMat();
-				using var gray =
-					titleMat.Channels() == 1
-						? titleMat.Clone()
-						: titleMat.CvtColor(ColorConversionCodes.BGR2GRAY);
-				using var binary = gray.Threshold(110, 255, ThresholdTypes.Binary);
-				Cv2.BitwiseNot(binary, binary);
-				using var enlarged = binary.Resize(
-					new OpenCvSharp.Size(),
-					3,
-					3,
-					InterpolationFlags.Cubic
-				);
-				using var bordered = new Mat();
-				if (_slotBounds.HasValue)
-					Cv2.CopyMakeBorder(enlarged, bordered, 8, 8, 8, 8, BorderTypes.Constant, Scalar.White);
-				using var filteredBitmap = (_slotBounds.HasValue ? bordered : enlarged).ToBitmap();
-				using var pix = PixConverter.ToPix(filteredBitmap);
-
-				string text;
-				lock (IconConfig.TesseractSync)
-				{
-					using var result = GetTesseractEngineUnsafe()
-						.Process(pix, PageSegMode.SingleLine);
-					text = result.GetText();
-				}
-
 				var slotSize = IconSlotSize();
-				var items = _config.RatStashDB.GetItems(item =>
+				var items = _tiedTemplates?.Values.Select(candidate => candidate.Item)
+					?? _config.RatStashDB.GetItems(item =>
 				{
 					var size = new Vector2(item.GetSlotSize());
 					return size == slotSize || size == slotSize.Flipped;
 				});
-				var verifiedItem = FindUniqueExactShortName(items, text);
+				using Bitmap title = GetVerificationTitle();
+				float minimumOcrConfidence = _tiedTemplates != null || _detectionConfidence >= StrongTemplateConfidence
+					? MinimumOcrConfidenceForOverride
+					: 0f;
+				var verifiedItem = title == null
+					? null
+					: FindUniqueExactShortName(items, ReadVerificationTitle(title, minimumOcrConfidence));
+				if (verifiedItem == null && _slotBounds.HasValue)
+				{
+					using Bitmap compactTitle = GetVerificationTitle(compact: true);
+					if (compactTitle != null)
+					{
+						verifiedItem = FindUniqueExactShortName(
+							items, ReadVerificationTitle(compactTitle, minimumOcrConfidence)
+						);
+						// Small glyphs can lose strokes when thresholded at capture resolution.
+						verifiedItem ??= FindUniqueExactShortName(
+							items, ReadVerificationTitle(compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true)
+						);
+					}
+				}
 				if (verifiedItem == null)
 					return;
 
@@ -477,6 +492,13 @@ namespace RatEye.Processing
 				_detectionConfidence = 1;
 				_itemPosition ??= Vector2.Zero;
 				_rotated = new Vector2(verifiedItem.GetSlotSize()) != slotSize;
+				if (_tiedTemplates != null)
+				{
+					var match = _tiedTemplates[verifiedItem.Id];
+					_itemPosition = match.Position;
+					_rotated = match.Rotated;
+					_tiedTemplates = null;
+				}
 				Logger.LogDebug(
 					$"Verified low-confidence template match as '{verifiedItem.ShortName}' using icon title OCR."
 				);
@@ -487,15 +509,49 @@ namespace RatEye.Processing
 			}
 		}
 
-		private Bitmap GetVerificationTitle()
+		private string ReadVerificationTitle(
+			Bitmap title, float minimumOcrConfidence, bool scaleGrayscale = false
+		)
+		{
+			using var titleMat = title.ToMat();
+			using var gray = titleMat.Channels() == 1
+				? titleMat.Clone()
+				: titleMat.CvtColor(ColorConversionCodes.BGR2GRAY);
+			using var scaledGray = scaleGrayscale
+				? gray.Resize(new OpenCvSharp.Size(), 4, 4, InterpolationFlags.Cubic)
+				: null;
+			using var binary = (scaledGray ?? gray).Threshold(110, 255, ThresholdTypes.BinaryInv);
+			using var enlarged = scaleGrayscale ? null : binary.Resize(
+				new OpenCvSharp.Size(), 3, 3, InterpolationFlags.Cubic
+			);
+			Mat text = enlarged ?? binary;
+			using var bordered = new Mat();
+			if (_slotBounds.HasValue)
+				Cv2.CopyMakeBorder(text, bordered, 8, 8, 8, 8, BorderTypes.Constant, Scalar.White);
+			using var filteredBitmap = (_slotBounds.HasValue ? bordered : text).ToBitmap();
+			using var pix = PixConverter.ToPix(filteredBitmap);
+			lock (IconConfig.TesseractSync)
+			{
+				using var result = GetTesseractEngineUnsafe().Process(pix, PageSegMode.SingleLine);
+				return result.GetMeanConfidence() >= minimumOcrConfidence ? result.GetText() : "";
+			}
+		}
+
+		private Bitmap GetVerificationTitle(bool compact = false)
 		{
 			if (_slotBounds is Rectangle slot)
 			{
 				// The label can fill the slot width. Keep capture padding and nearby items out of OCR.
-				int inset = Math.Max(1, (int)Math.Round(ProcessingConfig.Scale * 2));
-				int height = (int)Math.Round(ProcessingConfig.ScaledSlotSize * 0.23f);
+				int inset = Math.Max(1, (int)Math.Round(ProcessingConfig.Scale * (compact ? 1 : 2)));
+				int height = compact
+					? (int)Math.Round(ProcessingConfig.ScaledSlotSize * 0.18f) - inset
+					: (int)Math.Round(ProcessingConfig.ScaledSlotSize * 0.23f);
+				int width = slot.Width - 2 * inset;
+				// On wide slots the short name is right-aligned, often beside bright artwork.
+				if (compact && slot.Width > ProcessingConfig.ScaledSlotSize * 1.5f)
+					width = (int)Math.Round(ProcessingConfig.ScaledSlotSize * 0.75f);
 				var title = new Rectangle(
-					slot.X + inset, slot.Y + inset, slot.Width - 2 * inset, height
+					slot.Right - inset - width, slot.Y + inset, width, height
 				);
 				var imageBounds = new Rectangle(0, 0, _icon.Width, _icon.Height);
 				return title.Width > 0 && title.Height > 0 && imageBounds.Contains(title)
@@ -537,10 +593,14 @@ namespace RatEye.Processing
 			if (string.IsNullOrWhiteSpace(value))
 				return "";
 
-			return OcrShortNameSanitizer
+			string normalized = OcrShortNameSanitizer
 				.Replace(value.CyrillicToLatin().Trim(), "")
 				.Trim()
 				.ToLowerInvariant();
+			// OCR can return a disconnected pixel as a separate punctuation token.
+			return normalized.StartsWith(". ", StringComparison.Ordinal)
+				? normalized.Substring(2).TrimStart()
+				: normalized;
 		}
 
 		/// <summary>
