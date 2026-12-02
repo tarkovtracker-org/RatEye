@@ -119,6 +119,8 @@ public class ProcessingRegressionTests
 	[Theory]
 	[InlineData("F-1/", "f-1")]
 	[InlineData(" F-1[\r\n", "f-1")]
+	[InlineData(" . SDiary\n", "sdiary")]
+	[InlineData(".45 ACP", ".45 acp")]
 	[InlineData("", "")]
 	public void Icon_OCR_short_name_normalization_removes_UI_noise(
 		string source,

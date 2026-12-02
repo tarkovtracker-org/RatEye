@@ -1,0 +1,171 @@
+#nullable enable
+
+using System;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using OpenCvSharp;
+using OpenCvSharp.Extensions;
+using RatEye;
+using RatStash;
+using Xunit;
+
+namespace RatEyeTest;
+
+public class TemplateTieTests
+{
+	[Fact]
+	public void A_better_rotated_template_replaces_an_earlier_tie()
+	{
+		string root = Path.Combine(Path.GetTempPath(), "RatEye-rotated-tie-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			using Mat source = new(64, 64, MatType.CV_8UC3, new Scalar(40, 90, 130));
+			Cv2.Rectangle(source, new Rect(5, 10, 14, 29), new Scalar(180, 230, 50), -1);
+			Cv2.Circle(source, new OpenCvSharp.Point(46, 47), 9, new Scalar(200, 30, 80), -1);
+			using Mat encoded = source.CvtColor(ColorConversionCodes.BGR2BGRA);
+			foreach (string id in new[] { "first", "second", "rotated" })
+				Assert.True(Cv2.ImWrite(Path.Combine(root, id + ".png"), encoded));
+			Config config = new()
+			{
+				PathConfig = new Config.Path { StaticIcons = root, TrainedData = Path.Combine(root, "missing") },
+				ProcessingConfig = new Config.Processing
+				{
+					UseCache = false,
+					IconConfig = new Config.Processing.Icon { UseStaticIcons = true, ScanRotatedIcons = true },
+				},
+			};
+			Item[] items = new[] { "first", "second", "rotated" }
+				.Select(id => new Item { Id = id, ShortName = id, Width = 1, Height = 1 })
+				.ToArray();
+			using RatEyeEngine engine = new(config, Database.FromItems(items));
+			engine.WarmUpIconTemplates(new Vector2(1, 1));
+			var templates = engine.Config.IconManager.StaticIcons[new Vector2(1, 1)];
+			foreach (string key in templates.Keys.ToArray())
+			{
+				templates[key].Dispose();
+				Mat replacement = source.Clone();
+				if (Path.GetFileNameWithoutExtension(key) == "rotated")
+					Cv2.Rotate(source, replacement, RotateFlags.Rotate90Counterclockwise);
+				else
+					Cv2.Rectangle(replacement, new Rect(1, 1, 3, 3), Scalar.White, -1);
+				templates[key] = replacement;
+			}
+			using Bitmap screenshot = source.ToBitmap();
+			using var icon = engine.NewIcon(screenshot, Vector2.Zero, new Vector2(64, 64));
+			Assert.Equal("rotated", icon.Item?.Id);
+			Assert.True(icon.DetectionConfidence > 0.99f);
+			Assert.True(icon.Rotated);
+			Assert.Equal(Vector2.Zero, icon.ItemPosition);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void Identical_templates_are_resolved_by_their_own_unique_label()
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: true);
+		for (int attempt = 0; attempt < 5; attempt++)
+		{
+			using var icon = fixture.NewIcon();
+			Assert.Equal("wanted", icon.Item?.Id);
+			Assert.Equal(1f, icon.DetectionConfidence);
+			Assert.NotNull(icon.ItemPosition);
+		}
+	}
+
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(true, true)]
+	public void Identical_templates_without_distinguishing_text_remain_unaccepted(
+		bool sameLabel,
+		bool trainedData
+	)
+	{
+		using Fixture fixture = new(sameLabel, trainedData);
+		for (int attempt = 0; attempt < 5; attempt++)
+		{
+			using var icon = fixture.NewIcon();
+			Assert.Null(icon.Item);
+			Assert.Equal(0f, icon.DetectionConfidence);
+		}
+	}
+
+	private sealed class Fixture : IDisposable
+	{
+		private readonly string _root = Path.Combine(
+			Path.GetTempPath(), "RatEye-tied-templates-" + Guid.NewGuid().ToString("N")
+		);
+		private readonly RatEyeEngine _engine;
+		private readonly Bitmap _source;
+
+		internal Fixture(bool sameLabel, bool trainedData)
+		{
+			Directory.CreateDirectory(_root);
+			using Mat template = new(64, 64, MatType.CV_8UC4, new Scalar(25, 25, 25, 255));
+			Cv2.Rectangle(template, new Rect(5, 25, 24, 15), new Scalar(190, 70, 30, 255), -1);
+			Cv2.Circle(template, new OpenCvSharp.Point(44, 48), 10, new Scalar(30, 160, 210, 255), -1);
+			foreach (string id in new[] { "wanted", "other" })
+				Assert.True(Cv2.ImWrite(Path.Combine(_root, id + ".png"), template));
+
+			Item wanted = new() { Id = "wanted", ShortName = "TOOLS", Width = 1, Height = 1 };
+			Item other = new() { Id = "other", ShortName = sameLabel ? "TOOLS" : "OTHER", Width = 1, Height = 1 };
+			// This same-size catalog item deliberately shares the label, but has no tied template.
+			Item unrelated = new() { Id = "unrelated", ShortName = "TOOLS", Width = 1, Height = 1 };
+			Config config = new()
+			{
+				PathConfig = new Config.Path
+				{
+					StaticIcons = _root,
+					TrainedData = trainedData
+						? Path.Combine(AppContext.BaseDirectory, "Data", "traineddata", "fast")
+						: Path.Combine(_root, "missing-traineddata"),
+				},
+				ProcessingConfig = new Config.Processing
+				{
+					UseCache = false,
+					Scale = 1,
+					IconConfig = new Config.Processing.Icon
+					{
+						UseStaticIcons = true,
+						ScanRotatedIcons = false,
+					},
+				},
+			};
+			_engine = new RatEyeEngine(config, Database.FromItems([wanted, other, unrelated]));
+			_engine.WarmUpIconTemplates(new Vector2(1, 1));
+			var icons = _engine.Config.IconManager.StaticIcons[new Vector2(1, 1)];
+			Assert.Equal(2, icons.Count);
+			using Mat loaded = icons.Values.First().Clone();
+			Assert.Equal(0, Cv2.Norm(loaded, icons.Values.Last(), NormTypes.L2));
+			using Mat canvas = new(80, 80, MatType.CV_8UC3, Scalar.Black);
+			using (Mat target = new(canvas, new Rect(8, 8, 64, 64)))
+				loaded.CopyTo(target);
+			_source = canvas.ToBitmap();
+			using Graphics graphics = Graphics.FromImage(_source);
+			graphics.FillRectangle(Brushes.Black, 9, 9, 62, 14);
+			using Font font = new(FontFamily.GenericSansSerif, 10, FontStyle.Bold, GraphicsUnit.Pixel);
+			graphics.DrawString("TOOLS", font, Brushes.White, 20, 9);
+		}
+
+		internal RatEye.Processing.Icon NewIcon() => new(
+			_source,
+			Vector2.Zero,
+			new Vector2(_source.Width, _source.Height),
+			_engine.Config,
+			ownsIcon: false,
+			slotBounds: new Rectangle(8, 8, 64, 64)
+		);
+
+		public void Dispose()
+		{
+			_source.Dispose();
+			_engine.Dispose();
+			Directory.Delete(_root, recursive: true);
+		}
+	}
+}
