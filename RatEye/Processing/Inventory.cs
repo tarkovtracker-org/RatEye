@@ -569,8 +569,8 @@ namespace RatEye.Processing
 		/// <summary>
 		/// Try to locate a icon at a given position
 		/// </summary>
-		/// <param name="position">Position at which to locate the icon. <see langword="null"/> = center</param>
-		/// <returns><see langword="null"/> if no icon was found</returns>
+		/// <param name="position">Point inside the item in the original image. <see langword="null"/> = center</param>
+		/// <returns><see langword="null"/> if the point does not identify a single icon.</returns>
 		/// <remarks><see cref="Vector2.Zero"/> corresponds top left corner of the image</remarks>
 		public Icon LocateIcon(Vector2 position = null)
 		{
@@ -602,23 +602,17 @@ namespace RatEye.Processing
 				Logger.LogDebugMat(debugGrid, "inventory/iconRects");
 			}
 
-			Icon exactPositionMatch = _icons.FirstOrDefault(icon => icon.Position == position);
-			if (exactPositionMatch != null)
-				return exactPositionMatch;
-
-			foreach (var icon in _icons)
+			Icon matchingIcon = null;
+			foreach (Icon icon in _icons)
 			{
-				if (position.X < icon.Position.X || position.Y < icon.Position.Y)
+				if (!icon.ContainsInventoryPosition(position))
 					continue;
-
-				var bottomRight = icon.Position + icon.Size;
-				if (position.X < bottomRight.X && position.Y < bottomRight.Y)
-				{
-					return icon;
-				}
+				// Border pixels can belong to multiple detected rectangles.
+				if (matchingIcon != null)
+					return null;
+				matchingIcon = icon;
 			}
-
-			return null;
+			return matchingIcon;
 		}
 
 		private Icon LocateIconHighlighted(Vector2 position)

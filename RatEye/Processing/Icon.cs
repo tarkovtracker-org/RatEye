@@ -52,9 +52,16 @@ namespace RatEye.Processing
 		private readonly object _sync = new();
 
 		/// <summary>
-		/// Position of the icon inside the inventory (top, left)
+		/// Top-left of the icon capture, including padding around the item.
 		/// </summary>
 		public Vector2 Position { get; }
+
+		internal bool ContainsInventoryPosition(Vector2 position) =>
+			_slotBounds is Rectangle slot
+			&& slot.Contains(
+				position.X - Math.Max(0, Position.X),
+				position.Y - Math.Max(0, Position.Y)
+			);
 
 		/// <summary>
 		/// Size of the icon image, measured in pixel

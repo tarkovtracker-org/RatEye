@@ -170,13 +170,11 @@ public class ProcessingRegressionTests
 		using RatEye.Processing.Inventory inventory = engine.NewInventory(source);
 
 		Assert.Equal(2, inventory.Icons.Count());
-		Assert.NotNull(inventory.LocateIcon(new Vector2(53, 79)));
-		Assert.NotNull(inventory.LocateIcon(new Vector2(137, 79)));
-		RatEye.Processing.Icon[] icons = inventory.Icons.ToArray();
+		RatEye.Processing.Icon[] icons = inventory.Icons.OrderBy(icon => icon.Position.X).ToArray();
 		RatEye.Processing.Icon first = icons[0];
 		RatEye.Processing.Icon second = icons[1];
-		Assert.Same(first, inventory.LocateIcon(first.Position));
-		Assert.Same(second, inventory.LocateIcon(second.Position));
+		Assert.Same(first, inventory.LocateIcon(new Vector2(53, 79)));
+		Assert.Same(second, inventory.LocateIcon(new Vector2(137, 79)));
 	}
 
 	[Fact]
