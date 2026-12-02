@@ -17,11 +17,13 @@ namespace RatEye.Processing
 	public class Icon : IDisposable
 	{
 		private const float OcrVerificationThreshold = 0.7f;
+		private const float InventoryOcrVerificationThreshold = 0.8f;
 		private static readonly Regex OcrShortNameSanitizer = new(@"[^\p{L}\p{N} \-.]");
 
 		private readonly Config _config;
 		private readonly Bitmap _icon;
 		private readonly bool _ownsIcon;
+		private readonly Rectangle? _slotBounds;
 		private Bitmap _scaledIcon;
 		private Item _item;
 		private ItemExtraInfo _itemExtraInfo;
@@ -145,12 +147,14 @@ namespace RatEye.Processing
 			Vector2 position,
 			Vector2 size,
 			Config config,
-			bool ownsIcon
+			bool ownsIcon,
+			Rectangle? slotBounds = null
 		)
 		{
 			_config = config;
 			_icon = icon;
 			_ownsIcon = ownsIcon;
+			_slotBounds = slotBounds;
 			Position = position;
 			Size = size;
 		}
@@ -413,7 +417,11 @@ namespace RatEye.Processing
 
 		private void VerifyLowConfidenceTemplateMatchWithOcr()
 		{
-			if (_detectionConfidence >= OcrVerificationThreshold)
+			// With a located slot, OCR can read the full label without including adjoining items.
+			float threshold = _slotBounds.HasValue
+				? InventoryOcrVerificationThreshold
+				: OcrVerificationThreshold;
+			if (_detectionConfidence >= threshold)
 				return;
 
 			var tesseractLanguage = GetTesseractLanguage();
@@ -421,23 +429,12 @@ namespace RatEye.Processing
 				return;
 
 			long started = ProcessingTimings.Start();
-			Bitmap ocrIcon = _icon.Rescale(ProcessingConfig.InverseScale * 2);
 			try
 			{
-				var titleHeight = Math.Min(
-					ocrIcon.Height,
-					(int)Math.Round(ProcessingConfig.BaseSlotSize * (40f / 63f))
-				);
-				var titleLeft = Math.Min(
-					ocrIcon.Width - 1,
-					(int)Math.Floor(ocrIcon.Width * 0.55f)
-				);
-				using var title = ocrIcon.Crop(
-					titleLeft,
-					0,
-					ocrIcon.Width - titleLeft,
-					titleHeight
-				);
+				using Bitmap title = GetVerificationTitle();
+				if (title == null)
+					return;
+
 				using var titleMat = title.ToMat();
 				using var gray =
 					titleMat.Channels() == 1
@@ -451,7 +448,10 @@ namespace RatEye.Processing
 					3,
 					InterpolationFlags.Cubic
 				);
-				using var filteredBitmap = enlarged.ToBitmap();
+				using var bordered = new Mat();
+				if (_slotBounds.HasValue)
+					Cv2.CopyMakeBorder(enlarged, bordered, 8, 8, 8, 8, BorderTypes.Constant, Scalar.White);
+				using var filteredBitmap = (_slotBounds.HasValue ? bordered : enlarged).ToBitmap();
 				using var pix = PixConverter.ToPix(filteredBitmap);
 
 				string text;
@@ -475,6 +475,7 @@ namespace RatEye.Processing
 				_item = verifiedItem;
 				_itemExtraInfo = null;
 				_detectionConfidence = 1;
+				_itemPosition ??= Vector2.Zero;
 				_rotated = new Vector2(verifiedItem.GetSlotSize()) != slotSize;
 				Logger.LogDebug(
 					$"Verified low-confidence template match as '{verifiedItem.ShortName}' using icon title OCR."
@@ -482,9 +483,39 @@ namespace RatEye.Processing
 			}
 			finally
 			{
-				if (!ReferenceEquals(ocrIcon, _icon))
-					ocrIcon.Dispose();
 				Timings.RecordSince("icon.ocr_verify", started);
+			}
+		}
+
+		private Bitmap GetVerificationTitle()
+		{
+			if (_slotBounds is Rectangle slot)
+			{
+				// The label can fill the slot width. Keep capture padding and nearby items out of OCR.
+				int inset = Math.Max(1, (int)Math.Round(ProcessingConfig.Scale * 2));
+				int height = (int)Math.Round(ProcessingConfig.ScaledSlotSize * 0.23f);
+				var title = new Rectangle(
+					slot.X + inset, slot.Y + inset, slot.Width - 2 * inset, height
+				);
+				var imageBounds = new Rectangle(0, 0, _icon.Width, _icon.Height);
+				return title.Width > 0 && title.Height > 0 && imageBounds.Contains(title)
+					? _icon.Crop(title.X, title.Y, title.Width, title.Height)
+					: null;
+			}
+
+			Bitmap scaled = _icon.Rescale(ProcessingConfig.InverseScale * 2);
+			try
+			{
+				int height = Math.Min(
+					scaled.Height, (int)Math.Round(ProcessingConfig.BaseSlotSize * (40f / 63f))
+				);
+				int left = Math.Min(scaled.Width - 1, (int)Math.Floor(scaled.Width * 0.55f));
+				return scaled.Crop(left, 0, scaled.Width - left, height);
+			}
+			finally
+			{
+				if (!ReferenceEquals(scaled, _icon))
+					scaled.Dispose();
 			}
 		}
 
