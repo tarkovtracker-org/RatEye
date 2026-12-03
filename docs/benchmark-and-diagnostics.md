@@ -108,6 +108,25 @@ Keep the icon bundle, trained data, catalog and manifest fixed across runs.
 See the [Junk box replay](../benchmarks/junk-box/README.md) for a real screenshot
 case and the command to run it.
 
+### Reviewing a batch side by side
+
+Use one PNG capture per inventory layout. Label one point per item and add
+empty controls once, then reuse the fixture across builds. For a whole-grid
+screenshot use normal grid processing. A static capture cannot reproduce
+hover states for every item.
+
+The optional report script requires Python 3.9 or later. Run it from the
+repository root with the fixture folder, frozen catalog, and runtime data.
+
+```powershell
+python RatEye.Benchmarks/report_inventory.py --runner $runner --fixtures $fixtures --catalog $catalog --icons $icons --traineddata $trainedData --report inventory-results.json --output inventory-comparison.html
+```
+
+Open the HTML report locally to see the original capture next to the detected
+items. Use the **Differences** filter to review misses and wrong matches.
+The command still writes both reports and exits with code 2 when a scored
+position fails. Omit `--runner` to render an existing JSON report.
+
 ## Fixture contribution guidance
 
 - Prefer Escape from Tarkov's screenshot key so overlays are excluded and

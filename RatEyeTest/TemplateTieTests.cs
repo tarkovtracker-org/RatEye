@@ -14,8 +14,17 @@ namespace RatEyeTest;
 
 public class TemplateTieTests
 {
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void A_better_rotated_template_replaces_an_earlier_tie(bool hasAlpha) =>
+		AssertRotatedTemplateResult(hasAlpha, wishlistBorder: false);
+
 	[Fact]
-	public void A_better_rotated_template_replaces_an_earlier_tie()
+	public void Wishlist_outline_without_a_readable_label_rejects_even_an_exact_template() =>
+		AssertRotatedTemplateResult(hasAlpha: false, wishlistBorder: true);
+
+	private static void AssertRotatedTemplateResult(bool hasAlpha, bool wishlistBorder)
 	{
 		string root = Path.Combine(Path.GetTempPath(), "RatEye-rotated-tie-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(root);
@@ -52,8 +61,22 @@ public class TemplateTieTests
 					Cv2.Rectangle(replacement, new Rect(1, 1, 3, 3), Scalar.White, -1);
 				templates[key] = replacement;
 			}
-			using Bitmap screenshot = source.ToBitmap();
-			using var icon = engine.NewIcon(screenshot, Vector2.Zero, new Vector2(64, 64));
+			using Bitmap screenshot = hasAlpha ? encoded.ToBitmap() : source.ToBitmap();
+			using var icon = new RatEye.Processing.Icon(
+				screenshot,
+				Vector2.Zero,
+				new Vector2(64, 64),
+				config,
+				ownsIcon: false,
+				slotBounds: wishlistBorder ? new Rectangle(0, 0, 64, 64) : null,
+				wishlistBorder: wishlistBorder
+			);
+			if (wishlistBorder)
+			{
+				Assert.Null(icon.Item);
+				Assert.Equal(0f, icon.DetectionConfidence);
+				return;
+			}
 			Assert.Equal("rotated", icon.Item?.Id);
 			Assert.True(icon.DetectionConfidence > 0.99f);
 			Assert.True(icon.Rotated);
