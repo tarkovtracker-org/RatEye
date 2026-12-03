@@ -798,12 +798,16 @@ namespace RatEye.Processing
 				);
 				_normalFallback.SatisfyState(State.GridParsed);
 				var normal = _normalFallback.FindNormalSlot(position);
-				return normal?.TryIdentifyInventoryLabel() == true ? normal : primary;
+				if (normal?.TryIdentifyInventoryLabel() == true)
+					return normal;
 			}
 			finally
 			{
 				Timings.RecordSince("inventory.normal_label_fallback", started);
 			}
+			if (primary?.TryIdentifySharedDogtag() == false)
+				primary.TryIdentifyBlackDivisionDogtag();
+			return primary;
 		}
 
 		private bool CanReadHighlightedLabel(Icon highlighted, Vector2 position)

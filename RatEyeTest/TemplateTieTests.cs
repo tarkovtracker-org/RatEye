@@ -148,6 +148,41 @@ public class TemplateTieTests
 		}
 	}
 
+	[Theory]
+	[InlineData(false, true)]
+	[InlineData(true, true)]
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	public void Identical_faction_dogtag_artwork_needs_a_visible_level(bool wishlistBorder, bool hasLevel)
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: true, factionDogtags: true, dogtagLevel: hasLevel);
+		using var icon = fixture.NewIcon(wishlistBorder: wishlistBorder, position: new Vector2(-5, -7));
+		Assert.Null(icon.Item);
+		Assert.Equal(hasLevel, icon.TryIdentifySharedDogtag());
+		if (!hasLevel)
+		{
+			Assert.Null(icon.Item);
+			return;
+		}
+		Assert.Equal("customdogtags12345678910", icon.Item?.Id);
+		Assert.True(icon.DetectionConfidence > 0.9f);
+		Assert.Equal(new Vector2(8, 8), icon.Position + icon.ItemPosition);
+	}
+
+	[Theory]
+	[InlineData("BD dogtag Green", 0.76, 0.64, true)]
+	[InlineData("BD dogtag Green", 0.76, 0.73, false)]
+	[InlineData("BD dogtag Green", 0.68, 0.54, false)]
+	[InlineData("Black Division keycard", 0.96, 0.64, false)]
+	[InlineData("BD dogtag Green", 0.96, double.NegativeInfinity, false)]
+	public void Black_division_artwork_requires_a_clear_dogtag_winner(
+		string name, double score, double runnerUp, bool expected
+	)
+	{
+		Item item = new() { Id = "candidate", Name = name, ShortName = "BD", Width = 1, Height = 1 };
+		Assert.Equal(expected, RatEye.Processing.Icon.IsDistinctBlackDivisionDogtag(item, score, runnerUp));
+	}
+
 	private sealed class Fixture : IDisposable
 	{
 		private readonly string _root = Path.Combine(
@@ -156,12 +191,17 @@ public class TemplateTieTests
 		private readonly RatEyeEngine _engine;
 		private readonly Bitmap _source;
 
-		internal Fixture(bool sameLabel, bool trainedData, bool unrelatedSharesLabel = true)
+		internal Fixture(
+			bool sameLabel, bool trainedData, bool unrelatedSharesLabel = true, bool factionDogtags = false,
+			bool dogtagLevel = true
+		)
 		{
 			Directory.CreateDirectory(_root);
 			using Mat template = new(64, 64, MatType.CV_8UC4, new Scalar(25, 25, 25, 255));
 			Cv2.Rectangle(template, new Rect(5, 25, 24, 15), new Scalar(190, 70, 30, 255), -1);
 			Cv2.Circle(template, new OpenCvSharp.Point(44, 48), 10, new Scalar(30, 160, 210, 255), -1);
+			if (factionDogtags)
+				Cv2.Rectangle(template, new Rect(38, 15, 22, 20), new Scalar(230, 230, 230, 255), -1);
 			foreach (string id in new[] { "wanted", "other" })
 				Assert.True(Cv2.ImWrite(Path.Combine(_root, id + ".png"), template));
 
@@ -169,6 +209,14 @@ public class TemplateTieTests
 			Item other = new() { Id = "other", ShortName = sameLabel ? "TOOLS" : "OTHER", Width = 1, Height = 1 };
 			// This same-size catalog item deliberately shares the label, but has no tied template.
 			Item unrelated = new() { Id = "unrelated", ShortName = unrelatedSharesLabel ? "TOOLS" : "EXTRA", Width = 1, Height = 1 };
+			if (factionDogtags)
+			{
+				wanted.Name = "Dogtag BEAR";
+				wanted.ShortName = "BEAR";
+				other.Name = "Dogtag USEC";
+				other.ShortName = "USEC";
+				unrelated = new Item { Id = "customdogtags12345678910", Name = "Dogtag", ShortName = "Dogtag", Width = 1, Height = 1 };
+			}
 			Config config = new()
 			{
 				PathConfig = new Config.Path
@@ -199,10 +247,19 @@ public class TemplateTieTests
 			using (Mat target = new(canvas, new Rect(8, 8, 64, 64)))
 				loaded.CopyTo(target);
 			_source = canvas.ToBitmap();
-			using Graphics graphics = Graphics.FromImage(_source);
-			graphics.FillRectangle(Brushes.Black, 9, 9, 62, 14);
-			using Font font = new(FontFamily.GenericSansSerif, 10, FontStyle.Bold, GraphicsUnit.Pixel);
-			graphics.DrawString("TOOLS", font, Brushes.White, 20, 9);
+			if (!factionDogtags)
+			{
+				using Graphics graphics = Graphics.FromImage(_source);
+				graphics.FillRectangle(Brushes.Black, 9, 9, 62, 14);
+				using Font font = new(FontFamily.GenericSansSerif, 10, FontStyle.Bold, GraphicsUnit.Pixel);
+				graphics.DrawString("TOOLS", font, Brushes.White, 20, 9);
+			}
+			else if (dogtagLevel)
+			{
+				using Graphics graphics = Graphics.FromImage(_source);
+				using Font font = new("Arial", 11, FontStyle.Bold, GraphicsUnit.Pixel);
+				graphics.DrawString("53", font, Brushes.White, 9, 57, StringFormat.GenericTypographic);
+			}
 		}
 
 		internal RatEye.Processing.Icon NewIcon(

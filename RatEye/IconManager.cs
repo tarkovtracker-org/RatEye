@@ -1047,6 +1047,16 @@ namespace RatEye
             }
         }
 
+        internal bool ShareStaticIconArtwork(Item first, Item second)
+        {
+            lock (_staticIconLoadLock)
+            {
+                return _staticIconSourceHashes.TryGetValue(GetIconKey(first.Id + ".png"), out string firstHash)
+                    && _staticIconSourceHashes.TryGetValue(GetIconKey(second.Id + ".png"), out string secondHash)
+                    && string.Equals(firstHash, secondHash, StringComparison.Ordinal);
+            }
+        }
+
         /// <summary>
         /// Calculate the hash of the current config but only consider used values
         /// </summary>

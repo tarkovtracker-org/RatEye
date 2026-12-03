@@ -20,6 +20,11 @@ namespace RatEye.Processing
 		private const float InventoryOcrVerificationThreshold = 0.85f;
 		private const float StrongTemplateConfidence = 0.8f;
 		private const float MinimumOcrConfidenceForOverride = 0.75f;
+		private const float MinimumSharedDogtagConfidence = 0.9f;
+		private const float MinimumBlackDivisionLabelConfidence = 0.85f;
+		private const double MinimumDogtagArtworkConfidence = 0.72;
+		private const double MinimumDogtagArtworkLead = 0.08;
+		private const string GenericDogtagId = "customdogtags12345678910";
 		private static readonly Regex OcrShortNameSanitizer = new(@"[^\p{L}\p{N} \-.]");
 
 		private readonly Config _config;
@@ -33,6 +38,7 @@ namespace RatEye.Processing
 		private ItemExtraInfo _itemExtraInfo;
 		private double _bestTemplateConfidence;
 		private Dictionary<string, (Item Item, Vector2 Position, bool Rotated)> _tiedTemplates;
+		private Item _sharedDogtagCandidate;
 		private float _detectionConfidence;
 		private Vector2 _itemPosition;
 		private bool _rotated;
@@ -224,11 +230,8 @@ namespace RatEye.Processing
 							if (_tiedTemplates != null)
 							{
 								// No evidence distinguished the remaining best candidates.
-								_item = null;
-								_detectionConfidence = 0;
-								_itemPosition = Vector2.Zero;
-								_rotated = false;
-								_tiedTemplates = null;
+								_sharedDogtagCandidate = FindSharedDogtagCandidate();
+								ClearTemplateMatch();
 							}
 						}
 						else if (IconConfig.ScanMode == Config.Processing.Icon.ScanModes.OCR)
@@ -344,6 +347,151 @@ namespace RatEye.Processing
 				if (!_tiedTemplates.ContainsKey(item.Id))
 					_tiedTemplates.Add(item.Id, (item, position, rotated));
 			}
+		}
+
+		private Item FindSharedDogtagCandidate()
+		{
+			if (!_slotBounds.HasValue || IconSlotSize() != Vector2.One
+				|| _detectionConfidence < MinimumSharedDogtagConfidence || _tiedTemplates?.Count != 2)
+				return null;
+			var bear = _tiedTemplates.Values.FirstOrDefault(candidate => candidate.Item.Name == "Dogtag BEAR");
+			var usec = _tiedTemplates.Values.FirstOrDefault(candidate => candidate.Item.Name == "Dogtag USEC");
+			if (bear.Item == null || usec.Item == null
+				|| bear.Position != usec.Position || bear.Rotated != usec.Rotated
+				|| !_config.IconManager.ShareStaticIconArtwork(bear.Item, usec.Item))
+				return null;
+
+			// Identical templates establish the dogtag family. The catalog has a generic
+			// entry for that family when the artwork cannot establish a faction.
+			return _config.RatStashDB.GetItem(GenericDogtagId);
+		}
+
+		internal bool TryIdentifySharedDogtag()
+		{
+			if (_item != null || IconSlotSize() != Vector2.One
+				|| (_sharedDogtagCandidate == null && !_wishlistBorder) || !HasDogtagLevel())
+				return false;
+			if (_wishlistBorder)
+			{
+				// The outline path normally uses OCR alone. A visible level justifies
+				// one upright template search for a tag with shared faction artwork.
+				TemplateMatch();
+				_sharedDogtagCandidate = FindSharedDogtagCandidate();
+				ClearTemplateMatch();
+			}
+			if (_sharedDogtagCandidate == null)
+				return false;
+			_item = _sharedDogtagCandidate;
+			_detectionConfidence = (float)_bestTemplateConfidence;
+			AnchorToInventorySlot();
+			return true;
+		}
+
+		internal void TryIdentifyBlackDivisionDogtag()
+		{
+			if (_item != null || !_wishlistBorder || IconSlotSize() != Vector2.One
+				|| !HasRequiredTrainedData(GetTesseractLanguage()))
+				return;
+			long started = ProcessingTimings.Start();
+			try
+			{
+				using var title = GetVerificationTitle(compact: true);
+				if (title == null || NormalizeOcrShortName(ReadVerificationTitle(
+					title, MinimumBlackDivisionLabelConfidence, scaleGrayscale: true)) != "bd")
+					return;
+
+				// Check all one-cell items with the observed label, including the keycard.
+				using var bitmap = _scaledIcon.ToMat();
+				using var source = bitmap.Channels() == 4 ? bitmap.CvtColor(ColorConversionCodes.BGRA2BGR) : bitmap.Clone();
+				var candidates = _config.RatStashDB.GetItems(item =>
+					NormalizeOcrShortName(item.ShortName) == "bd" && new Vector2(item.GetSlotSize()) == Vector2.One
+				);
+				Item best = null;
+				double bestScore = double.NegativeInfinity;
+				double runnerUp = double.NegativeInfinity;
+				foreach (var candidate in candidates)
+				{
+					double score = ScoreLowerDogtagArtwork(source, _config.IconManager.GetIconPath(candidate));
+					if (double.IsNaN(score) || double.IsInfinity(score))
+						return;
+					if (score > bestScore)
+					{
+						runnerUp = bestScore;
+						bestScore = score;
+						best = candidate;
+					}
+					else if (score > runnerUp)
+						runnerUp = score;
+				}
+
+				if (!IsDistinctBlackDivisionDogtag(best, bestScore, runnerUp))
+					return;
+				_item = best;
+				_detectionConfidence = (float)bestScore;
+				AnchorToInventorySlot();
+			}
+			finally
+			{
+				Timings.RecordSince("icon.bd_dogtag_artwork", started);
+			}
+		}
+
+		private static double ScoreLowerDogtagArtwork(Mat source, string path)
+		{
+			if (string.IsNullOrEmpty(path))
+				return double.NaN;
+			using var artwork = Cv2.ImRead(path, ImreadModes.Unchanged);
+			if (artwork.Empty() || artwork.Channels() != 4 || artwork.Width > source.Width || artwork.Height > source.Height)
+				return double.NaN;
+			using var alpha = new Mat();
+			Cv2.ExtractChannel(artwork, alpha, 3);
+			using var mask = alpha.Threshold(200, 255, ThresholdTypes.Binary);
+			// The upper half can carry a label or a cursor tint. Correlate the
+			// opaque lower artwork to distinguish the red, green, and ferrum designs.
+			int cutoff = (int)Math.Round(artwork.Height * 0.58);
+			mask.Rectangle(new OpenCvSharp.Rect(0, 0, mask.Width, cutoff), Scalar.Black, -1);
+			if (Cv2.CountNonZero(mask) == 0)
+				return double.NaN;
+			using var color = artwork.CvtColor(ColorConversionCodes.BGRA2BGR);
+			using var scores = new Mat();
+			Cv2.MatchTemplate(source, color, scores, TemplateMatchModes.CCoeffNormed, mask);
+			scores.MinMaxLoc(out _, out double score, out _, out _);
+			return score;
+		}
+
+		internal static bool IsDistinctBlackDivisionDogtag(Item item, double score, double runnerUp) =>
+			item?.Name?.StartsWith("BD dogtag ", StringComparison.Ordinal) == true
+			&& !double.IsInfinity(runnerUp) && score >= MinimumDogtagArtworkConfidence
+			&& score - runnerUp >= MinimumDogtagArtworkLead;
+
+		private void AnchorToInventorySlot()
+		{
+			var bounds = InventoryBounds;
+			_itemPosition = new Vector2(bounds.Left, bounds.Top) - Position;
+		}
+
+		private void ClearTemplateMatch()
+		{
+			_item = null;
+			_detectionConfidence = 0;
+			_itemPosition = Vector2.Zero;
+			_rotated = false;
+			_tiedTemplates = null;
+		}
+
+		private bool HasDogtagLevel()
+		{
+			if (_slotBounds is not Rectangle slot || !HasRequiredTrainedData(GetTesseractLanguage()))
+				return false;
+			int inset = Math.Max(1, (int)Math.Round(ProcessingConfig.Scale));
+			int height = (int)Math.Round(slot.Height * 0.19);
+			int width = (int)Math.Round(slot.Width * 0.30);
+			var region = new Rectangle(slot.Left + inset, slot.Bottom - inset - height, width, height);
+			if (width < 2 || height < 2 || !new Rectangle(0, 0, _icon.Width, _icon.Height).Contains(region))
+				return false;
+			using var level = _icon.Crop(region.X, region.Y, region.Width, region.Height);
+			string text = ReadVerificationTitle(level, MinimumOcrConfidenceForOverride, scaleGrayscale: true).Trim();
+			return (text.Length is 1 or 2) && text[0] != '0' && text.All(character => character is >= '0' and <= '9');
 		}
 
 		private (double Confidence, List<(string Key, Vector2 Position)> Matches) FindBestTemplates(
@@ -540,8 +688,7 @@ namespace RatEye.Processing
 				{
 					// The outline locates the slot. Convert its capture coordinates
 					// to the padded crop's origin, including crops clipped at an image edge.
-					var bounds = InventoryBounds;
-					_itemPosition = new Vector2(bounds.Left, bounds.Top) - Position;
+					AnchorToInventorySlot();
 				}
 				else
 					_itemPosition ??= Vector2.Zero;
