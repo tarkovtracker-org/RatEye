@@ -184,22 +184,23 @@ public class InventorySelectionTests
 	[Fact]
 	public void A_substantially_cropped_item_is_not_inferred_from_the_image_edge()
 	{
-		using Bitmap source = CreateRightEdgeSlot(columns: 1, clippedPixels: 24);
+		const int left = 40;
+		using Bitmap source = CreateRightEdgeSlot(columns: 1, clippedPixels: 24, left: left);
 		using RatEyeEngine engine = CreateEngine();
 		using var inventory = engine.NewInventory(source);
-		var target = new Vector2(62, 62);
+		var target = new Vector2(left + 42, 62);
 		Assert.DoesNotContain(inventory.Icons, icon => icon.ContainsInventoryPosition(target));
 	}
 
-	private static Bitmap CreateRightEdgeSlot(int columns, int clippedPixels)
+	private static Bitmap CreateRightEdgeSlot(int columns, int clippedPixels, int left = 20)
 	{
 		int width = 84 * columns;
-		Bitmap source = new(20 + width + 1 - clippedPixels, 220);
+		Bitmap source = new(left + width + 1 - clippedPixels, 220);
 		using Graphics graphics = Graphics.FromImage(source);
 		graphics.Clear(Color.Black);
 		using Pen grid = new(Color.FromArgb(73, 81, 84), 2);
-		graphics.DrawRectangle(grid, 20, 20, width, 84);
-		graphics.DrawRectangle(grid, 20, 104, width, 84);
+		graphics.DrawRectangle(grid, left, 20, width, 84);
+		graphics.DrawRectangle(grid, left, 104, width, 84);
 		graphics.FillRectangle(Brushes.Black, source.Width - 2, 0, 2, source.Height);
 		return source;
 	}
