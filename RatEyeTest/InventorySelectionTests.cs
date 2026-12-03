@@ -142,6 +142,13 @@ public class InventorySelectionTests
 		).ToArray();
 		Assert.All(hits, hit => Assert.NotNull(hit));
 		Assert.Equal(6, hits.Distinct().Count());
+
+		var verticalBorder = new Vector2(hits[1]!.InventoryBounds.Left, top + slot / 2);
+		var horizontalBorder = new Vector2(left + slot / 2, hits[2]!.InventoryBounds.Top);
+		Assert.Equal(2, inventory.Icons.Count(icon => icon.ContainsInventoryPosition(verticalBorder)));
+		Assert.Equal(2, inventory.Icons.Count(icon => icon.ContainsInventoryPosition(horizontalBorder)));
+		Assert.Null(inventory.LocateIcon(verticalBorder));
+		Assert.Null(inventory.LocateIcon(horizontalBorder));
 	}
 
 	[Fact]
