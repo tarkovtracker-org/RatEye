@@ -39,6 +39,7 @@ namespace RatEye.Processing
 		private double _bestTemplateConfidence;
 		private Dictionary<string, (Item Item, Vector2 Position, bool Rotated)> _tiedTemplates;
 		private Item _sharedDogtagCandidate;
+		private bool _wishlistDogtagArtworkChecked;
 		private float _detectionConfidence;
 		private Vector2 _itemPosition;
 		private bool _rotated;
@@ -369,15 +370,23 @@ namespace RatEye.Processing
 		internal bool TryIdentifySharedDogtag()
 		{
 			if (_item != null || IconSlotSize() != Vector2.One
-				|| (_sharedDogtagCandidate == null && !_wishlistBorder) || !HasDogtagLevel())
+				|| (_wishlistBorder ? _wishlistDogtagArtworkChecked : _sharedDogtagCandidate == null)
+				|| !HasDogtagLevel())
 				return false;
 			if (_wishlistBorder)
 			{
 				// The outline path normally uses OCR alone. A visible level justifies
 				// one upright template search for a tag with shared faction artwork.
-				TemplateMatch();
-				_sharedDogtagCandidate = FindSharedDogtagCandidate();
-				ClearTemplateMatch();
+				_wishlistDogtagArtworkChecked = true;
+				try
+				{
+					TemplateMatch();
+					_sharedDogtagCandidate = FindSharedDogtagCandidate();
+				}
+				finally
+				{
+					ClearTemplateMatch();
+				}
 			}
 			if (_sharedDogtagCandidate == null)
 				return false;

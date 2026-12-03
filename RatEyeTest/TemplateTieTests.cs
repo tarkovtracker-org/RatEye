@@ -169,6 +169,21 @@ public class TemplateTieTests
 		Assert.Equal(new Vector2(8, 8), icon.Position + icon.ItemPosition);
 	}
 
+	[Fact]
+	public void Failed_wishlist_dogtag_search_can_be_requested_again()
+	{
+		using Fixture fixture = new(
+			sameLabel: false, trainedData: true, factionDogtags: true, genericDogtagAvailable: false
+		);
+		using var icon = fixture.NewIcon(wishlistBorder: true);
+		Assert.Null(icon.Item);
+		Assert.False(icon.TryIdentifySharedDogtag());
+		double firstSearch = icon.Timings.Snapshot()["icon.template_match"];
+		Assert.False(icon.TryIdentifySharedDogtag());
+		Assert.Equal(firstSearch, icon.Timings.Snapshot()["icon.template_match"]);
+		Assert.Null(icon.Item);
+	}
+
 	[Theory]
 	[InlineData("BD dogtag Green", 0.76, 0.64, true)]
 	[InlineData("BD dogtag Green", 0.76, 0.73, false)]
@@ -193,7 +208,7 @@ public class TemplateTieTests
 
 		internal Fixture(
 			bool sameLabel, bool trainedData, bool unrelatedSharesLabel = true, bool factionDogtags = false,
-			bool dogtagLevel = true
+			bool dogtagLevel = true, bool genericDogtagAvailable = true
 		)
 		{
 			Directory.CreateDirectory(_root);
@@ -215,7 +230,8 @@ public class TemplateTieTests
 				wanted.ShortName = "BEAR";
 				other.Name = "Dogtag USEC";
 				other.ShortName = "USEC";
-				unrelated = new Item { Id = "customdogtags12345678910", Name = "Dogtag", ShortName = "Dogtag", Width = 1, Height = 1 };
+				if (genericDogtagAvailable)
+					unrelated = new Item { Id = "customdogtags12345678910", Name = "Dogtag", ShortName = "Dogtag", Width = 1, Height = 1 };
 			}
 			Config config = new()
 			{
