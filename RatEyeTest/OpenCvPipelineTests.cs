@@ -536,11 +536,13 @@ public class OpenCvPipelineTests
 	}
 
 	[Theory]
-	[InlineData(false, false)]
-	[InlineData(true, true)]
-	[InlineData(true, false)]
+	[InlineData(false, false, "MedicalTools", "MedicalTools")]
+	[InlineData(true, true, "MedicalTools", "MedicalTools")]
+	[InlineData(true, false, "MedicalTools", "MedicalTools")]
+	[InlineData(true, true, "Toothpast", "Toothpaste")]
+	[InlineData(true, false, "Toothpast", "Toothpaste")]
 	public void Inventory_ocr_reads_a_full_width_title_without_the_adjacent_slot(
-		bool optimizeHighlighted, bool hoverTint
+		bool optimizeHighlighted, bool hoverTint, string visibleLabel, string catalogLabel
 	)
 	{
 		using Bitmap source = new(250, 150);
@@ -558,7 +560,7 @@ public class OpenCvPipelineTests
 			graphics.DrawRectangle(grid, 95, 36, 84, 84);
 			graphics.FillRectangle(Brushes.Black, 13, 39, 78, 18);
 			using Font font = new(FontFamily.GenericSansSerif, 12, FontStyle.Bold, GraphicsUnit.Pixel);
-			graphics.DrawString("MedicalTools", font, Brushes.White, 14, 40);
+			graphics.DrawString(visibleLabel, font, Brushes.White, 14, 40);
 			graphics.DrawString("Bolts", font, Brushes.White, 99, 40);
 		}
 
@@ -569,7 +571,7 @@ public class OpenCvPipelineTests
 		config.ProcessingConfig.Scale = 4f / 3f;
 		config.ProcessingConfig.IconConfig.UseStaticIcons = true;
 		config.ProcessingConfig.IconConfig.ScanRotatedIcons = false;
-		RatStash.Item expected = new() { Id = "tools", ShortName = "MedicalTools", Width = 1, Height = 1 };
+		RatStash.Item expected = new() { Id = "target", ShortName = catalogLabel, Width = 1, Height = 1 };
 		RatStash.Item neighbor = new() { Id = "bolts", ShortName = "Bolts", Width = 1, Height = 1 };
 		using RatEyeEngine engine = new(config, RatStash.Database.FromItems([expected, neighbor]));
 		using var inventory = engine.NewInventory(source);

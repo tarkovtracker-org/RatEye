@@ -146,6 +146,23 @@ public class ProcessingRegressionTests
 	}
 
 	[Fact]
+	public void Toothpaste_inventory_alias_rejects_ambiguous_and_partial_labels()
+	{
+		RatStash.Item toothpaste = new() { Id = "toothpaste", ShortName = "Toothpaste" };
+		RatStash.Item other = new() { Id = "other", ShortName = "Ortodontox" };
+		RatStash.Item conflictingLabel = new() { Id = "conflict", ShortName = "Toothpast" };
+		Assert.Same(
+			toothpaste,
+			RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste, other], "Toothpast", allowInventoryAlias: true)
+		);
+		Assert.Null(RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste], "Toothpast"));
+		Assert.Null(RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste], "Toothpas", allowInventoryAlias: true));
+		Assert.Null(
+			RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste, conflictingLabel], "Toothpast", allowInventoryAlias: true)
+		);
+	}
+
+	[Fact]
 	public void Inventory_locates_adjacent_current_ui_cells_from_one_pixel_borders()
 	{
 		using Bitmap source = new(250, 150);
