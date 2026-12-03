@@ -827,7 +827,7 @@ namespace RatEye.Processing
 			{
 				var slot = Cv2.BoundingRect(contour);
 				// Reject clicks on the outline, which may be shared with another item.
-				if (!new Rect(slot.X + 1, slot.Y + 1, Math.Max(0, slot.Width - 2), Math.Max(0, slot.Height - 2)).Contains(position)
+				if (!Icon.ContainsWishlistPosition(GetRelativeSlotBounds(slot, 0, 0), position)
 					|| !IsSlotAlignedDimension(slot.Width, slotSize, tolerance)
 					|| !IsSlotAlignedDimension(slot.Height, slotSize, tolerance)
 					|| (selected.HasValue && slot.Width * slot.Height >= selected.Value.Width * selected.Value.Height)

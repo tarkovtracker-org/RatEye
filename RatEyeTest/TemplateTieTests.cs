@@ -28,6 +28,16 @@ public class TemplateTieTests
 	) =>
 		AssertRotatedTemplateResult(hasAlpha: false, wishlistBorder: true, mode: mode);
 
+	[Theory]
+	[InlineData(Config.Processing.Icon.ScanModes.TemplateMatching)]
+	[InlineData(Config.Processing.Icon.ScanModes.OCR)]
+	public void Wishlist_outline_accepts_a_unique_exact_label(Config.Processing.Icon.ScanModes mode)
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: true, unrelatedSharesLabel: false);
+		using var icon = fixture.NewIcon(wishlistBorder: true, mode: mode);
+		Assert.Equal("wanted", icon.Item?.Id);
+	}
+
 	private static void AssertRotatedTemplateResult(
 		bool hasAlpha, bool wishlistBorder,
 		Config.Processing.Icon.ScanModes mode = Config.Processing.Icon.ScanModes.TemplateMatching
@@ -138,7 +148,7 @@ public class TemplateTieTests
 		private readonly RatEyeEngine _engine;
 		private readonly Bitmap _source;
 
-		internal Fixture(bool sameLabel, bool trainedData)
+		internal Fixture(bool sameLabel, bool trainedData, bool unrelatedSharesLabel = true)
 		{
 			Directory.CreateDirectory(_root);
 			using Mat template = new(64, 64, MatType.CV_8UC4, new Scalar(25, 25, 25, 255));
@@ -150,7 +160,7 @@ public class TemplateTieTests
 			Item wanted = new() { Id = "wanted", ShortName = "TOOLS", Width = 1, Height = 1 };
 			Item other = new() { Id = "other", ShortName = sameLabel ? "TOOLS" : "OTHER", Width = 1, Height = 1 };
 			// This same-size catalog item deliberately shares the label, but has no tied template.
-			Item unrelated = new() { Id = "unrelated", ShortName = "TOOLS", Width = 1, Height = 1 };
+			Item unrelated = new() { Id = "unrelated", ShortName = unrelatedSharesLabel ? "TOOLS" : "EXTRA", Width = 1, Height = 1 };
 			Config config = new()
 			{
 				PathConfig = new Config.Path
@@ -187,14 +197,22 @@ public class TemplateTieTests
 			graphics.DrawString("TOOLS", font, Brushes.White, 20, 9);
 		}
 
-		internal RatEye.Processing.Icon NewIcon() => new(
-			_source,
-			Vector2.Zero,
-			new Vector2(_source.Width, _source.Height),
-			_engine.Config,
-			ownsIcon: false,
-			slotBounds: new Rectangle(8, 8, 64, 64)
-		);
+		internal RatEye.Processing.Icon NewIcon(
+			bool wishlistBorder = false,
+			Config.Processing.Icon.ScanModes mode = Config.Processing.Icon.ScanModes.TemplateMatching
+		)
+		{
+			_engine.Config.ProcessingConfig.IconConfig.ScanMode = mode;
+			return new RatEye.Processing.Icon(
+				_source,
+				Vector2.Zero,
+				new Vector2(_source.Width, _source.Height),
+				_engine.Config,
+				ownsIcon: false,
+				slotBounds: new Rectangle(8, 8, 64, 64),
+				wishlistBorder: wishlistBorder
+			);
+		}
 
 		public void Dispose()
 		{

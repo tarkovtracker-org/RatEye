@@ -90,6 +90,30 @@ public class InventorySelectionTests
 	}
 
 	[Fact]
+	public void A_cached_wishlist_icon_still_rejects_clicks_on_its_outline()
+	{
+		using Bitmap source = new(150, 150);
+		using (Graphics graphics = Graphics.FromImage(source))
+		{
+			graphics.Clear(Color.Black);
+			using Pen wishlistBorder = new(Color.FromArgb(71, 87, 104));
+			graphics.DrawRectangle(wishlistBorder, 11, 36, 84, 84);
+		}
+
+		using RatEyeEngine engine = CreateEngine();
+		using var inventory = engine.NewInventory(source);
+		var icon = inventory.LocateIcon(new Vector2(53, 78));
+		Assert.NotNull(icon);
+
+		var bounds = icon!.InventoryBounds;
+		Assert.Null(inventory.LocateIcon(new Vector2(bounds.Left, 78)));
+		Assert.Null(inventory.LocateIcon(new Vector2(bounds.Right - 1, 78)));
+		Assert.Null(inventory.LocateIcon(new Vector2(53, bounds.Top)));
+		Assert.Null(inventory.LocateIcon(new Vector2(53, bounds.Bottom - 1)));
+		Assert.Same(icon, inventory.LocateIcon(new Vector2(53, 78)));
+	}
+
+	[Fact]
 	public void An_incomplete_wishlist_outline_cannot_select_a_slot()
 	{
 		using Bitmap source = new(150, 150);

@@ -61,6 +61,8 @@ namespace RatEye.Processing
 		internal bool ContainsInventoryPosition(Vector2 position)
 		{
 			Rectangle bounds = InventoryBounds;
+			if (_wishlistBorder)
+				return ContainsWishlistPosition(bounds, position);
 			if (_reconstructedGrid && !bounds.IsEmpty)
 			{
 				// Both adjacent slots own the divider for hit testing. Keep the OCR crop unchanged.
@@ -69,6 +71,9 @@ namespace RatEye.Processing
 			}
 			return bounds.Contains(position.X, position.Y);
 		}
+
+		internal static bool ContainsWishlistPosition(Rectangle bounds, Vector2 position) =>
+			Rectangle.Inflate(bounds, -1, -1).Contains(position.X, position.Y);
 
 		internal Rectangle InventoryBounds => _slotBounds is Rectangle slot
 			? new Rectangle(slot.X + Math.Max(0, Position.X), slot.Y + Math.Max(0, Position.Y), slot.Width, slot.Height)
