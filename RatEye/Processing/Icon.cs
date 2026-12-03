@@ -26,6 +26,8 @@ namespace RatEye.Processing
 		private readonly Bitmap _icon;
 		private readonly bool _ownsIcon;
 		private readonly Rectangle? _slotBounds;
+		private readonly bool _wishlistBorder;
+		private readonly bool _reconstructedGrid;
 		private Bitmap _scaledIcon;
 		private Item _item;
 		private ItemExtraInfo _itemExtraInfo;
@@ -56,12 +58,26 @@ namespace RatEye.Processing
 		/// </summary>
 		public Vector2 Position { get; }
 
-		internal bool ContainsInventoryPosition(Vector2 position) =>
-			_slotBounds is Rectangle slot
-			&& slot.Contains(
-				position.X - Math.Max(0, Position.X),
-				position.Y - Math.Max(0, Position.Y)
-			);
+		internal bool ContainsInventoryPosition(Vector2 position)
+		{
+			Rectangle bounds = InventoryBounds;
+			if (_wishlistBorder)
+				return ContainsWishlistPosition(bounds, position);
+			if (_reconstructedGrid && !bounds.IsEmpty)
+			{
+				// Both adjacent slots own the divider for hit testing. Keep the OCR crop unchanged.
+				bounds.Width++;
+				bounds.Height++;
+			}
+			return bounds.Contains(position.X, position.Y);
+		}
+
+		internal static bool ContainsWishlistPosition(Rectangle bounds, Vector2 position) =>
+			Rectangle.Inflate(bounds, -1, -1).Contains(position.X, position.Y);
+
+		internal Rectangle InventoryBounds => _slotBounds is Rectangle slot
+			? new Rectangle(slot.X + Math.Max(0, Position.X), slot.Y + Math.Max(0, Position.Y), slot.Width, slot.Height)
+			: Rectangle.Empty;
 
 		/// <summary>
 		/// Size of the icon image, measured in pixel
@@ -159,13 +175,17 @@ namespace RatEye.Processing
 			Vector2 size,
 			Config config,
 			bool ownsIcon,
-			Rectangle? slotBounds = null
+			Rectangle? slotBounds = null,
+			bool wishlistBorder = false,
+			bool reconstructedGrid = false
 		)
 		{
 			_config = config;
 			_icon = icon;
 			_ownsIcon = ownsIcon;
 			_slotBounds = slotBounds;
+			_wishlistBorder = wishlistBorder;
+			_reconstructedGrid = reconstructedGrid;
 			Position = position;
 			Size = size;
 		}
@@ -191,7 +211,9 @@ namespace RatEye.Processing
 						RescaleIcon();
 						break;
 					case State.Scanned:
-						if (
+						if (_wishlistBorder)
+							VerifyLowConfidenceTemplateMatchWithOcr();
+						else if (
 							IconConfig.ScanMode == Config.Processing.Icon.ScanModes.TemplateMatching
 						)
 						{
@@ -237,6 +259,8 @@ namespace RatEye.Processing
 
 			// NOTE The source image is scaled hence all outgoing pixel values need to be adjusted accordingly
 			using var source = _scaledIcon.ToMat();
+			if (source.Channels() == 4)
+				Cv2.CvtColor(source, source, ColorConversionCodes.BGRA2BGR);
 			if (rotated)
 				Cv2.Rotate(source, source, RotateFlags.Rotate90Counterclockwise);
 
@@ -464,33 +488,19 @@ namespace RatEye.Processing
 			try
 			{
 				var slotSize = IconSlotSize();
-				var items = _tiedTemplates?.Values.Select(candidate => candidate.Item)
-					?? _config.RatStashDB.GetItems(item =>
+				var slotItems = _config.RatStashDB.GetItems(item =>
 				{
 					var size = new Vector2(item.GetSlotSize());
 					return size == slotSize || size == slotSize.Flipped;
 				});
+				var items = _tiedTemplates?.Values.Select(candidate => candidate.Item) ?? slotItems;
 				using Bitmap title = GetVerificationTitle();
-				float minimumOcrConfidence = _tiedTemplates != null || _detectionConfidence >= StrongTemplateConfidence
+				// A blue outline can locate a slot without supporting a reliable comparison
+				// to the template backgrounds. Accept that fallback only on exact label evidence.
+				float minimumOcrConfidence = _wishlistBorder || _tiedTemplates != null || _detectionConfidence >= StrongTemplateConfidence
 					? MinimumOcrConfidenceForOverride
 					: 0f;
-				var verifiedItem = title == null
-					? null
-					: FindUniqueExactShortName(items, ReadVerificationTitle(title, minimumOcrConfidence));
-				if (verifiedItem == null && _slotBounds.HasValue)
-				{
-					using Bitmap compactTitle = GetVerificationTitle(compact: true);
-					if (compactTitle != null)
-					{
-						verifiedItem = FindUniqueExactShortName(
-							items, ReadVerificationTitle(compactTitle, minimumOcrConfidence)
-						);
-						// Small glyphs can lose strokes when thresholded at capture resolution.
-						verifiedItem ??= FindUniqueExactShortName(
-							items, ReadVerificationTitle(compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true)
-						);
-					}
-				}
+				var verifiedItem = VerifyTitle(items, title, minimumOcrConfidence);
 				if (verifiedItem == null)
 					return;
 
@@ -516,8 +526,34 @@ namespace RatEye.Processing
 			}
 		}
 
+		private Item VerifyTitle(IEnumerable<Item> items, Bitmap title, float minimumOcrConfidence)
+		{
+			var verified = title == null
+				? null
+				: FindUniqueExactShortName(items, ReadVerificationTitle(title, minimumOcrConfidence));
+			if (verified != null || !_slotBounds.HasValue)
+				return verified;
+
+			using Bitmap compactTitle = GetVerificationTitle(compact: true);
+			if (compactTitle == null)
+				return null;
+			verified = FindUniqueExactShortName(items, ReadVerificationTitle(compactTitle, minimumOcrConfidence))
+				// Small glyphs can lose strokes when thresholded at capture resolution.
+				?? FindUniqueExactShortName(
+					items, ReadVerificationTitle(compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true)
+				);
+			if (verified != null || !_reconstructedGrid)
+				return verified;
+
+			// A hover tint can brighten the artwork behind the letters. Retrying with
+			// a higher luminance threshold keeps that artwork out of the label.
+			return FindUniqueExactShortName(items, ReadVerificationTitle(
+				compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 125
+			));
+		}
+
 		private string ReadVerificationTitle(
-			Bitmap title, float minimumOcrConfidence, bool scaleGrayscale = false
+			Bitmap title, float minimumOcrConfidence, bool scaleGrayscale = false, int threshold = 110
 		)
 		{
 			using var titleMat = title.ToMat();
@@ -527,7 +563,7 @@ namespace RatEye.Processing
 			using var scaledGray = scaleGrayscale
 				? gray.Resize(new OpenCvSharp.Size(), 4, 4, InterpolationFlags.Cubic)
 				: null;
-			using var binary = (scaledGray ?? gray).Threshold(110, 255, ThresholdTypes.BinaryInv);
+			using var binary = (scaledGray ?? gray).Threshold(threshold, 255, ThresholdTypes.BinaryInv);
 			using var enlarged = scaleGrayscale ? null : binary.Resize(
 				new OpenCvSharp.Size(), 3, 3, InterpolationFlags.Cubic
 			);

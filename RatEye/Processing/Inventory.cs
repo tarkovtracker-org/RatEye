@@ -253,6 +253,7 @@ namespace RatEye.Processing
 			}
 
 			AddContourIconsFromNormalGrid(image);
+			AddClippedRightSlots(scaledSlotSize);
 
 			// Quarter of the normal sized slot
 			var overlapThreshold = scaledSlotSize / 2;
@@ -290,6 +291,189 @@ namespace RatEye.Processing
 					}
 				}
 			}
+
+			SplitMergedSlots(scaledSlotSize);
+		}
+
+		private void AddClippedRightSlots(int slotSize)
+		{
+			int right = _normalGridMask.Cols;
+			int rows = _normalGridMask.Rows;
+			int railSample = Math.Max(3, slotSize / 4);
+			int tolerance = Math.Max(3, (int)Math.Ceiling(slotSize * 0.08));
+			if (slotSize <= 2 * tolerance || right < slotSize || rows < slotSize)
+				return;
+
+			var pixels = GetByteGridIndexer(_normalGridMask, nameof(_normalGridMask));
+			int railEnd = right - 2;
+			var rails = new List<int>();
+			for (int y = 0; y < rows; y++)
+			{
+				if (rails.Count > 0 && y - rails[rails.Count - 1] < tolerance)
+					continue;
+				if (CountGridPixels(pixels, y, railEnd - railSample, railEnd, horizontal: true) >= railSample * 3 / 4)
+					rails.Add(y);
+			}
+
+			for (int i = 1; i < rails.Count; i++)
+			{
+				int top = rails[i - 1];
+				int bottom = rails[i];
+				int height = bottom - top;
+				if (!IsSlotAlignedDimension(height, slotSize, tolerance))
+					continue;
+
+				// A real closing edge takes precedence. Infer the cropped edge only when
+				// two rails reach the image boundary and meet a slot-aligned left edge.
+				bool hasRightEdge = false;
+				for (int x = right - tolerance; x < right && !hasRightEdge; x++)
+					hasRightEdge = CountGridPixels(pixels, x, top, bottom, horizontal: false) >= height * 3 / 4;
+				if (hasRightEdge)
+					continue;
+
+				int left = FindClippedSlotLeftEdge(pixels, top, bottom, right, slotSize, tolerance);
+				if (left < 0)
+					continue;
+
+				var slot = new Rect(left, top, right - left, height);
+				int padding = slotSize / 8;
+				CreateSlotIcon(slot, Rect.Inflate(slot, padding, padding));
+			}
+		}
+
+		private static int FindClippedSlotLeftEdge(
+			Mat.UnsafeIndexer<byte> pixels, int top, int bottom, int right, int slotSize, int tolerance)
+		{
+			for (int expected = right - slotSize; expected >= -tolerance; expected -= slotSize)
+			{
+				for (int x = Math.Max(0, expected); x <= expected + tolerance; x++)
+				{
+					int height = bottom - top;
+					int width = right - x;
+					if (CountGridPixels(pixels, x, top, bottom, horizontal: false) >= height * 3 / 4
+						&& CountGridPixels(pixels, top, x, right, horizontal: true) >= width * 3 / 4
+						&& CountGridPixels(pixels, bottom, x, right, horizontal: true) >= width * 3 / 4)
+						return x;
+				}
+			}
+			return -1;
+		}
+
+		private static int CountGridPixels(
+			Mat.UnsafeIndexer<byte> pixels, int coordinate, int start, int end, bool horizontal)
+		{
+			int count = 0;
+			for (int p = start; p < end; p++)
+				if ((horizontal ? pixels[coordinate, p] : pixels[p, coordinate]) != 0)
+					count++;
+			return count;
+		}
+
+		private void SplitMergedSlots(int slotSize)
+		{
+			int tolerance = Math.Max(3, (int)Math.Ceiling(slotSize * 0.08));
+			if (slotSize <= 2 * tolerance)
+				return;
+			for (int index = _icons.Count - 1; index >= 0; index--)
+			{
+				Icon icon = _icons[index];
+				var bounds = icon.InventoryBounds;
+				var region = new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+				if (!IsSlotAlignedDimension(region.Width, slotSize, tolerance)
+					|| !IsSlotAlignedDimension(region.Height, slotSize, tolerance))
+					continue;
+
+				int columns = (int)Math.Round(region.Width / (double)slotSize);
+				int rows = (int)Math.Round(region.Height / (double)slotSize);
+				if (columns * rows <= 1)
+					continue;
+
+				// Work inside the original candidate. Grid-colored details elsewhere in the
+				// screenshot must not change the contours of otherwise intact slots.
+				var search = Rect.Inflate(region, tolerance, tolerance)
+					.Intersect(new Rect(0, 0, _image.Width, _image.Height));
+				using var source = new Mat(_image, search);
+				using var hsv = source.CvtColor(ColorConversionCodes.BGR2HSV_FULL);
+				using var outline = GetTintedGridMask(hsv);
+				using var gray = new Mat(_normalGridMask, search);
+				Cv2.BitwiseOr(outline, gray, outline);
+
+				int[] x = FindSlotDividers(outline, region.X - search.X, region.Right - search.X - 1,
+					region.Y - search.Y, region.Bottom - search.Y, columns, rows, tolerance, horizontal: false);
+				if (x == null)
+					continue;
+				int[] y = FindSlotDividers(outline, region.Y - search.Y, region.Bottom - search.Y - 1,
+					region.X - search.X, region.Right - search.X, rows, columns, tolerance, horizontal: true);
+				if (y == null)
+					continue;
+
+				_icons.RemoveAt(index);
+				icon.Dispose();
+				int padding = slotSize / 8;
+				for (int row = 0; row < rows; row++)
+					for (int column = 0; column < columns; column++)
+					{
+						var slot = new Rect(
+							search.X + x[column], search.Y + y[row],
+							x[column + 1] - x[column], y[row + 1] - y[row]
+						);
+						CreateSlotIcon(slot, Rect.Inflate(slot, padding, padding), reconstructedGrid: true);
+					}
+			}
+		}
+
+		private static int[] FindSlotDividers(
+			Mat outline, int first, int last, int start, int end, int divisions, int segments,
+			int tolerance, bool horizontal)
+		{
+			var pixels = GetByteGridIndexer(outline, nameof(outline));
+			int limit = horizontal ? outline.Rows : outline.Cols;
+			var dividers = new int[divisions + 1];
+			for (int i = 0; i <= divisions; i++)
+			{
+				int expected = first + (int)Math.Round((last - first) * (double)i / divisions);
+				int best = -1;
+				int bestSupport = 0;
+				for (int candidate = Math.Max(0, expected - tolerance);
+					candidate <= Math.Min(limit - 1, expected + tolerance); candidate++)
+				{
+					int support = 0;
+					for (int segment = 0; segment < segments; segment++)
+					{
+						int from = start + (end - start) * segment / segments;
+						int to = start + (end - start) * (segment + 1) / segments;
+						int margin = Math.Max(1, (to - from) / 5);
+						int hits = 0, leading = 0, trailing = 0;
+						for (int p = from; p < to; p++)
+						{
+							if ((horizontal ? pixels[candidate, p] : pixels[p, candidate]) == 0)
+								continue;
+							hits++;
+							if (p < from + margin)
+								leading++;
+							if (p >= to - margin)
+								trailing++;
+						}
+						// Permit a cursor-sized gap within a segment. Require the line to
+						// reach both ends so long edges in the item artwork cannot split it.
+						if (hits * 5 < (to - from) * 3 || leading * 2 < margin || trailing * 2 < margin)
+						{
+							support = 0;
+							break;
+						}
+						support += hits;
+					}
+					if (support > bestSupport)
+					{
+						best = candidate;
+						bestSupport = support;
+					}
+				}
+				if (best < 0)
+					return null;
+				dividers[i] = best;
+			}
+			return dividers;
 		}
 
 		private void AddContourIconsFromNormalGrid(System.Drawing.Bitmap image)
@@ -580,7 +764,7 @@ namespace RatEye.Processing
 				position = new Vector2(_grid.Size()) / 2;
 
 			if (_config.ProcessingConfig.InventoryConfig.OptimizeHighlighted)
-				return LocateIconHighlighted(position);
+				return LocateIconHighlighted(position) ?? LocateWishlistIcon(position);
 
 			if (Config.LogDebug)
 			{
@@ -612,7 +796,81 @@ namespace RatEye.Processing
 					return null;
 				matchingIcon = icon;
 			}
-			return matchingIcon;
+			return matchingIcon ?? LocateWishlistIcon(position);
+		}
+
+		private Icon LocateWishlistIcon(Vector2 position)
+		{
+			int slotSize = (int)ProcessingConfig.ScaledSlotSize;
+			if (slotSize < 4)
+				return null;
+
+			var settings = ProcessingConfig.InventoryConfig;
+			var (minHue, minSaturation, minValue) = settings.MinGridColor;
+			var (maxHue, maxSaturation, maxValue) = settings.MaxGridColor;
+			using var hsv = _image.CvtColor(ColorConversionCodes.BGR2HSV_FULL);
+			using var outline = hsv.InRange(
+				new Scalar(minHue, minSaturation, minValue),
+				new Scalar(maxHue, maxSaturation, maxValue)
+			);
+			// The wishlist tint can cover only some edges of a slot and can change under the cursor.
+			using var tinted = GetTintedGridMask(hsv);
+			using var bright = hsv.InRange(new Scalar(125, 68, 165), new Scalar(142, 158, 255));
+			Cv2.BitwiseOr(tinted, bright, tinted);
+			Cv2.BitwiseOr(outline, tinted, outline);
+			using var close = new Mat(3, 3, MatType.CV_8U, Scalar.All(1));
+			Cv2.MorphologyEx(outline, outline, MorphTypes.Close, close);
+
+			int tolerance = Math.Max(3, (int)Math.Ceiling(slotSize * 0.08));
+			Rect? selected = null;
+			foreach (var contour in outline.FindContoursAsArray(RetrievalModes.List, ContourApproximationModes.ApproxSimple))
+			{
+				var slot = Cv2.BoundingRect(contour);
+				// Reject clicks on the outline, which may be shared with another item.
+				if (!Icon.ContainsWishlistPosition(GetRelativeSlotBounds(slot, 0, 0), position)
+					|| !IsSlotAlignedDimension(slot.Width, slotSize, tolerance)
+					|| !IsSlotAlignedDimension(slot.Height, slotSize, tolerance)
+					|| (selected.HasValue && slot.Width * slot.Height >= selected.Value.Width * selected.Value.Height)
+					|| !HasGridOutline(outline, slot)
+					|| !HasWishlistEdge(tinted, slot))
+					continue;
+				selected = slot;
+			}
+
+			if (!selected.HasValue)
+				return null;
+			var bounds = selected.Value;
+			int padding = slotSize / 8;
+			return CreateSlotIcon(bounds, new Rect(
+				bounds.X - padding, bounds.Y - padding, bounds.Width + 2 * padding, bounds.Height + 2 * padding
+			), wishlistBorder: true);
+		}
+
+		private static Mat GetTintedGridMask(Mat hsv) =>
+			hsv.InRange(new Scalar(136, 49, 88), new Scalar(156, 124, 138));
+
+		private static bool HasWishlistEdge(Mat mask, Rect slot)
+		{
+			return HasEdge(mask, slot, horizontal: true, trailing: false)
+				|| HasEdge(mask, slot, horizontal: true, trailing: true)
+				|| HasEdge(mask, slot, horizontal: false, trailing: false)
+				|| HasEdge(mask, slot, horizontal: false, trailing: true);
+		}
+
+		private static bool HasGridOutline(Mat mask, Rect slot) =>
+			HasEdge(mask, slot, horizontal: true, trailing: false)
+			&& HasEdge(mask, slot, horizontal: true, trailing: true)
+			&& HasEdge(mask, slot, horizontal: false, trailing: false)
+			&& HasEdge(mask, slot, horizontal: false, trailing: true);
+
+		private static bool HasEdge(Mat mask, Rect slot, bool horizontal, bool trailing)
+		{
+			const int thickness = 3;
+			var band = horizontal
+				? new Rect(slot.X, trailing ? slot.Bottom - thickness : slot.Y, slot.Width, thickness)
+				: new Rect(trailing ? slot.Right - thickness : slot.X, slot.Y, thickness, slot.Height);
+			using var edge = new Mat(mask, band);
+			return Cv2.CountNonZero(edge) >= (horizontal ? slot.Width : slot.Height) / 2;
 		}
 
 		private Icon LocateIconHighlighted(Vector2 position)
@@ -641,33 +899,40 @@ namespace RatEye.Processing
 					Logger.LogDebugMat(debugMat, "inventory/icon");
 				}
 
-				var iconPosition = new Vector2(bb.X, bb.Y);
-				var iconSize = new Vector2(bb.Width, bb.Height);
-				var existingIcon = _icons.FirstOrDefault(icon =>
-					icon.Position == iconPosition && icon.Size == iconSize
-				);
-				if (existingIcon != null)
-					return existingIcon;
-
-				// Convert only the (clamped) icon region instead of the whole capture.
-				var region = bb.Intersect(new Rect(0, 0, _image.Width, _image.Height));
-				if (region.Width <= 0 || region.Height <= 0)
-					throw new ArgumentOutOfRangeException(nameof(position), "The icon region does not intersect the image.");
-				using var sourceRegion = new Mat(_image, region);
-				using var regionMat = sourceRegion.Clone();
-				var iconImage = regionMat.ToBitmap();
-				var icon = new Icon(
-					iconImage,
-					iconPosition,
-					iconSize,
-					_config,
-				ownsIcon: true,
-				slotBounds: GetRelativeSlotBounds(slot, region.X, region.Y)
-				);
-				_icons.Add(icon);
-				return icon;
+				return CreateSlotIcon(slot, bb);
 			}
 			return null;
+		}
+
+		private Icon CreateSlotIcon(Rect slot, Rect bb, bool wishlistBorder = false, bool reconstructedGrid = false)
+		{
+			var iconPosition = new Vector2(bb.X, bb.Y);
+			var iconSize = new Vector2(bb.Width, bb.Height);
+			var existingIcon = _icons.FirstOrDefault(icon =>
+				icon.Position == iconPosition && icon.Size == iconSize
+			);
+			if (existingIcon != null)
+				return existingIcon;
+
+			// Convert only the (clamped) icon region instead of the whole capture.
+			var region = bb.Intersect(new Rect(0, 0, _image.Width, _image.Height));
+			if (region.Width <= 0 || region.Height <= 0)
+				throw new ArgumentOutOfRangeException(nameof(bb), "The icon region does not intersect the image.");
+			using var sourceRegion = new Mat(_image, region);
+			using var regionMat = sourceRegion.Clone();
+			var iconImage = regionMat.ToBitmap();
+			var icon = new Icon(
+				iconImage,
+				iconPosition,
+				iconSize,
+				_config,
+				ownsIcon: true,
+				slotBounds: GetRelativeSlotBounds(slot, region.X, region.Y),
+				wishlistBorder: wishlistBorder,
+				reconstructedGrid: reconstructedGrid
+			);
+			_icons.Add(icon);
+			return icon;
 		}
 
 	private static System.Drawing.Rectangle GetRelativeSlotBounds(Rect slot, int cropX, int cropY) =>
