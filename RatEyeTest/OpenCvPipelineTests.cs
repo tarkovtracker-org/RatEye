@@ -536,16 +536,19 @@ public class OpenCvPipelineTests
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void Inventory_ocr_reads_a_full_width_title_without_the_adjacent_slot(bool highlighted)
+	[InlineData(false, false)]
+	[InlineData(true, true)]
+	[InlineData(true, false)]
+	public void Inventory_ocr_reads_a_full_width_title_without_the_adjacent_slot(
+		bool optimizeHighlighted, bool hoverTint
+	)
 	{
 		using Bitmap source = new(250, 150);
 		using (Graphics graphics = Graphics.FromImage(source))
 		{
 			graphics.Clear(System.Drawing.Color.Black);
 			using Pen grid = new(System.Drawing.Color.FromArgb(73, 81, 84));
-			if (highlighted)
+			if (hoverTint)
 			{
 				using SolidBrush hover = new(System.Drawing.Color.FromArgb(90, 90, 90));
 				graphics.FillRectangle(hover, 11, 36, 84, 84);
@@ -560,7 +563,7 @@ public class OpenCvPipelineTests
 		}
 
 		string missingIcons = Path.Combine(Path.GetTempPath(), "RatEye-no-icons-" + Guid.NewGuid());
-		Config config = CreateProcessingConfig(optimizeHighlighted: highlighted);
+		Config config = CreateProcessingConfig(optimizeHighlighted);
 		config.PathConfig.StaticIcons = missingIcons;
 		config.PathConfig.TrainedData = Path.Combine(AppContext.BaseDirectory, "Data", "traineddata", "fast");
 		config.ProcessingConfig.Scale = 4f / 3f;
@@ -573,7 +576,52 @@ public class OpenCvPipelineTests
 		var icon = inventory.LocateIcon(new Vector2(53, 79));
 		Assert.NotNull(icon);
 		Assert.Equal(expected.Id, icon.Item?.Id);
-		Assert.Equal(Vector2.Zero, icon.ItemPosition);
+		if (optimizeHighlighted)
+			Assert.Null(inventory.LocateIcon(new Vector2(213, 79)));
+		if (optimizeHighlighted && !hoverTint)
+		{
+			var slot = icon.InventoryBounds;
+			Assert.Equal(new Vector2(slot.Left, slot.Top), icon.Position + icon.ItemPosition);
+		}
+		if (!optimizeHighlighted)
+			Assert.Equal(Vector2.Zero, icon.ItemPosition);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Highlighted_slot_skips_template_search_only_for_an_unambiguous_exact_label(bool duplicateLabel)
+	{
+		using Bitmap source = new(150, 150);
+		using (Graphics graphics = Graphics.FromImage(source))
+		{
+			graphics.Clear(System.Drawing.Color.Black);
+			using SolidBrush hover = new(System.Drawing.Color.FromArgb(90, 90, 90));
+			graphics.FillRectangle(hover, 11, 36, 84, 84);
+			using Font font = new(FontFamily.GenericSansSerif, 13, FontStyle.Bold, GraphicsUnit.Pixel);
+			graphics.DrawString("Bolts", font, Brushes.White, 54, 39);
+		}
+
+		Config config = CreateProcessingConfig(optimizeHighlighted: true);
+		config.PathConfig.StaticIcons = Path.Combine(Path.GetTempPath(), "RatEye-no-icons-" + Guid.NewGuid());
+		config.PathConfig.TrainedData = Path.Combine(AppContext.BaseDirectory, "Data", "traineddata", "fast");
+		config.ProcessingConfig.Scale = 4f / 3f;
+		config.ProcessingConfig.IconConfig.UseStaticIcons = true;
+		RatStash.Item bolts = new() { Id = "bolts", ShortName = "Bolts", Width = 1, Height = 1 };
+		RatStash.Item other = new() { Id = "other", ShortName = duplicateLabel ? "Bolts" : "Nails", Width = 1, Height = 1 };
+		using RatEyeEngine engine = new(config, RatStash.Database.FromItems([bolts, other]));
+		using var inventory = engine.NewInventory(source);
+		var icon = inventory.LocateIcon(new Vector2(53, 79));
+
+		Assert.NotNull(icon);
+		Assert.Equal(duplicateLabel ? null : bolts.Id, icon.Item?.Id);
+		var timings = icon.Timings.Snapshot();
+		Assert.Equal(duplicateLabel, timings.ContainsKey("icon.template_match"));
+		if (!duplicateLabel)
+		{
+			var slot = icon.InventoryBounds;
+			Assert.Equal(new Vector2(slot.Left, slot.Top), icon.Position + icon.ItemPosition);
+		}
 	}
 
 	[Fact]

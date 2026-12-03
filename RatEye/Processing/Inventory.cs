@@ -13,6 +13,8 @@ namespace RatEye.Processing
 	{
 		private readonly Config _config;
 		private readonly Mat _image;
+		private readonly bool _optimizeHighlighted;
+		private Inventory _normalFallback;
 		private Mat _normalGridMask;
 		private Mat _grid;
 		private Mat _vertGrid;
@@ -45,9 +47,15 @@ namespace RatEye.Processing
 		/// <param name="image">Image of the inventory which will be processed</param>
 		/// <param name="config">The config to use for this instance></param>
 		internal Inventory(System.Drawing.Bitmap image, Config config)
+			: this(image.ToMat(), config, config.ProcessingConfig.InventoryConfig.OptimizeHighlighted)
+		{
+		}
+
+		private Inventory(Mat image, Config config, bool optimizeHighlighted)
 		{
 			_config = config;
-			_image = image.ToMat();
+			_image = image;
+			_optimizeHighlighted = optimizeHighlighted;
 		}
 
 		private enum State
@@ -84,7 +92,7 @@ namespace RatEye.Processing
 		private void DetectInventoryGrid()
 		{
 			long started = ProcessingTimings.Start();
-			if (_config.ProcessingConfig.InventoryConfig.OptimizeHighlighted)
+			if (_optimizeHighlighted)
 				DetectInventoryGridHighlighted();
 			else
 				DetectInventoryGridNormal();
@@ -163,7 +171,7 @@ namespace RatEye.Processing
 		private void ParseInventoryGrid()
 		{
 			long started = ProcessingTimings.Start();
-			if (_config.ProcessingConfig.InventoryConfig.OptimizeHighlighted)
+			if (_optimizeHighlighted)
 				ParseInventoryGridHighlighted();
 			else
 				ParseInventoryGridNormal();
@@ -179,7 +187,7 @@ namespace RatEye.Processing
 
 			// Only pay for a full-image copy when debug images are actually written.
 			// Read the flag once so allocation and drawing cannot disagree if it changes mid-parse.
-			bool logDebug = Config.LogDebug;
+			bool logDebug = Logger.DebugImagesEnabled;
 			using var debugMat = logDebug ? _image.Clone() : null;
 			if (logDebug)
 				Cv2.DrawContours(debugMat, contours, -1, new(255, 0, 0));
@@ -763,15 +771,59 @@ namespace RatEye.Processing
 			if (position == null)
 				position = new Vector2(_grid.Size()) / 2;
 
-			if (_config.ProcessingConfig.InventoryConfig.OptimizeHighlighted)
-				return LocateIconHighlighted(position) ?? LocateWishlistIcon(position);
+			return _optimizeHighlighted ? LocateHighlightedOrVerifyNormalSlot(position) : LocateNormalIcon(position);
+		}
 
-			if (Config.LogDebug)
+		private Icon LocateHighlightedOrVerifyNormalSlot(Vector2 position)
+		{
+			var highlighted = LocateIconHighlighted(position);
+			var primary = highlighted ?? LocateWishlistIcon(position);
+			if (!ProcessingConfig.IconConfig.UseStaticIcons
+				|| ProcessingConfig.IconConfig.ScanMode != Config.Processing.Icon.ScanModes.TemplateMatching)
+				return primary;
+
+			if (highlighted != null && CanReadHighlightedLabel(highlighted, position)
+				&& highlighted.TryIdentifyInventoryLabel(fast: true))
+				return highlighted;
+			if (primary?.Item != null)
+				return primary;
+
+			// Hover and wishlist colors can both be absent. Reuse the normal grid for geometry,
+			// but require the clicked slot's exact label before trusting that alternate crop.
+			long started = ProcessingTimings.Start();
+			try
+			{
+				_normalFallback ??= new Inventory(
+					new Mat(_image, new Rect(0, 0, _image.Width, _image.Height)), _config, optimizeHighlighted: false
+				);
+				_normalFallback.SatisfyState(State.GridParsed);
+				var normal = _normalFallback.FindNormalSlot(position);
+				return normal?.TryIdentifyInventoryLabel() == true ? normal : primary;
+			}
+			finally
+			{
+				Timings.RecordSince("inventory.normal_label_fallback", started);
+			}
+		}
+
+		private bool CanReadHighlightedLabel(Icon highlighted, Vector2 position)
+		{
+			var slot = highlighted.InventoryBounds;
+			int slotSize = (int)ProcessingConfig.ScaledSlotSize;
+			if (slotSize < 4 || !Icon.ContainsWishlistPosition(slot, position))
+				return false;
+			int tolerance = Math.Max(3, (int)Math.Ceiling(slotSize * 0.08));
+			return IsSlotAlignedDimension(slot.Width, slotSize, tolerance)
+				&& IsSlotAlignedDimension(slot.Height, slotSize, tolerance);
+		}
+
+		private Icon LocateNormalIcon(Vector2 position)
+		{
+			if (Logger.DebugImagesEnabled)
 			{
 				Logger.LogDebugMat(_grid, "inventory/_grid");
 
-				using var debugGrid = new Mat();
-				Cv2.CvtColor(_grid.Clone(), debugGrid, ColorConversionCodes.GRAY2BGR);
+				using var debugGrid = _grid.CvtColor(ColorConversionCodes.GRAY2BGR);
 				for (var i = 0; i < _icons.Count; i++)
 				{
 					var icon = _icons[i];
@@ -786,6 +838,11 @@ namespace RatEye.Processing
 				Logger.LogDebugMat(debugGrid, "inventory/iconRects");
 			}
 
+			return FindNormalSlot(position, wishlistWhenMissing: true);
+		}
+
+		private Icon FindNormalSlot(Vector2 position, bool wishlistWhenMissing = false)
+		{
 			Icon matchingIcon = null;
 			foreach (Icon icon in _icons)
 			{
@@ -796,7 +853,7 @@ namespace RatEye.Processing
 					return null;
 				matchingIcon = icon;
 			}
-			return matchingIcon ?? LocateWishlistIcon(position);
+			return matchingIcon ?? (wishlistWhenMissing ? LocateWishlistIcon(position) : null);
 		}
 
 		private Icon LocateWishlistIcon(Vector2 position)
@@ -892,7 +949,7 @@ namespace RatEye.Processing
 				bb.Width += scaledSlotSize / 4;
 				bb.Height += scaledSlotSize / 2;
 
-				if (Config.LogDebug)
+			if (Logger.DebugImagesEnabled)
 				{
 					using var debugMat = _image.Clone();
 					debugMat.Rectangle(bb, new(255, 128, 0));
@@ -948,6 +1005,7 @@ namespace RatEye.Processing
 
 			foreach (Icon icon in _icons)
 				icon.Dispose();
+			_normalFallback?.Dispose();
 			_image.Dispose();
 			_normalGridMask?.Dispose();
 			_grid?.Dispose();

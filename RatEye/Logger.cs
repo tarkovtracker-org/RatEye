@@ -16,6 +16,7 @@ namespace RatEye
 		private static List<string> _backlog = new();
 		private static readonly object Sync = new();
 		private static readonly object DebugFileSync = new();
+		internal static bool DebugImagesEnabled => Config.LogDebug && Config.LogDebugImages;
 
 		internal static void LogDebug(string message, Exception e)
 		{
@@ -30,13 +31,13 @@ namespace RatEye
 
 		internal static void LogDebugBitmap(Bitmap bitmap, string fileName = "bitmap")
 		{
-			if (Config.LogDebug)
+			if (DebugImagesEnabled)
 				SaveDebugBitmap(bitmap, Config.Path.Debug, fileName);
 		}
 
 		internal static void LogDebugMat(OpenCvSharp.Mat mat, string fileName = "mat")
 		{
-			if (!Config.LogDebug)
+			if (!DebugImagesEnabled)
 				return;
 
 			if (mat.Type() == MatType.CV_32FC1)
