@@ -576,13 +576,14 @@ public class OpenCvPipelineTests
 		var icon = inventory.LocateIcon(new Vector2(53, 79));
 		Assert.NotNull(icon);
 		Assert.Equal(expected.Id, icon.Item?.Id);
+		if (optimizeHighlighted)
+			Assert.Null(inventory.LocateIcon(new Vector2(213, 79)));
 		if (optimizeHighlighted && !hoverTint)
 		{
 			var slot = icon.InventoryBounds;
 			Assert.Equal(new Vector2(slot.Left, slot.Top), icon.Position + icon.ItemPosition);
-			Assert.Null(inventory.LocateIcon(new Vector2(213, 79)));
 		}
-		else
+		if (!optimizeHighlighted)
 			Assert.Equal(Vector2.Zero, icon.ItemPosition);
 	}
 
