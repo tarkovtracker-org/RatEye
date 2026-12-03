@@ -507,7 +507,15 @@ namespace RatEye.Processing
 				_item = verifiedItem;
 				_itemExtraInfo = null;
 				_detectionConfidence = 1;
-				_itemPosition ??= Vector2.Zero;
+				if (_wishlistBorder && _slotBounds.HasValue)
+				{
+					// The outline locates the slot. Convert its capture coordinates
+					// to the padded crop's origin, including crops clipped at an image edge.
+					var bounds = InventoryBounds;
+					_itemPosition = new Vector2(bounds.Left, bounds.Top) - Position;
+				}
+				else
+					_itemPosition ??= Vector2.Zero;
 				_rotated = new Vector2(verifiedItem.GetSlotSize()) != slotSize;
 				if (_tiedTemplates != null)
 				{
