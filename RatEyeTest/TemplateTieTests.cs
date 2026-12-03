@@ -20,11 +20,18 @@ public class TemplateTieTests
 	public void A_better_rotated_template_replaces_an_earlier_tie(bool hasAlpha) =>
 		AssertRotatedTemplateResult(hasAlpha, wishlistBorder: false);
 
-	[Fact]
-	public void Wishlist_outline_without_a_readable_label_rejects_even_an_exact_template() =>
-		AssertRotatedTemplateResult(hasAlpha: false, wishlistBorder: true);
+	[Theory]
+	[InlineData(Config.Processing.Icon.ScanModes.TemplateMatching)]
+	[InlineData(Config.Processing.Icon.ScanModes.OCR)]
+	public void Wishlist_outline_requires_label_verification_in_either_scan_mode(
+		Config.Processing.Icon.ScanModes mode
+	) =>
+		AssertRotatedTemplateResult(hasAlpha: false, wishlistBorder: true, mode: mode);
 
-	private static void AssertRotatedTemplateResult(bool hasAlpha, bool wishlistBorder)
+	private static void AssertRotatedTemplateResult(
+		bool hasAlpha, bool wishlistBorder,
+		Config.Processing.Icon.ScanModes mode = Config.Processing.Icon.ScanModes.TemplateMatching
+	)
 	{
 		string root = Path.Combine(Path.GetTempPath(), "RatEye-rotated-tie-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(root);
@@ -42,7 +49,12 @@ public class TemplateTieTests
 				ProcessingConfig = new Config.Processing
 				{
 					UseCache = false,
-					IconConfig = new Config.Processing.Icon { UseStaticIcons = true, ScanRotatedIcons = true },
+					IconConfig = new Config.Processing.Icon
+					{
+						UseStaticIcons = true,
+						ScanRotatedIcons = true,
+						ScanMode = mode,
+					},
 				},
 			};
 			Item[] items = new[] { "first", "second", "rotated" }

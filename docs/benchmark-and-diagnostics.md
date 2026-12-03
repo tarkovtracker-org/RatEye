@@ -119,13 +119,21 @@ The optional report script requires Python 3.9 or later. Run it from the
 repository root with the fixture folder, frozen catalog, and runtime data.
 
 ```powershell
+$runner = 'RatEye.Benchmarks\bin\Release\net10.0-windows10.0.22621.0\RatEye.Benchmarks.exe'
+$fixtures = 'C:\RatEyeData\captures'
+$catalog = 'C:\RatEyeData\catalog.json'
+$icons = 'C:\RatEyeData\icons'
+$trainedData = 'C:\RatEyeData\traineddata'
 python RatEye.Benchmarks/report_inventory.py --runner $runner --fixtures $fixtures --catalog $catalog --icons $icons --traineddata $trainedData --report inventory-results.json --output inventory-comparison.html
 ```
 
 Open the HTML report locally to see the original capture next to the detected
 items. Use the **Differences** filter to review misses and wrong matches.
-The command still writes both reports and exits with code 2 when a scored
-position fails. Omit `--runner` to render an existing JSON report.
+The command writes the comparison on success or a score mismatch. Exit code 2
+indicates a failed inventory check or another mismatch reported by the runner.
+The runner checks all manifests under `--fixtures`. Other runner exit codes are
+returned directly. The command clears any prior generated comparison when a new
+replay starts. Omit `--runner` to render an existing JSON report.
 
 ## Fixture contribution guidance
 

@@ -74,7 +74,9 @@ def build_comparisons(root, report, catalog):
             })
         comparisons.append({
             "name": manifest["id"].replace("-", " ").capitalize(),
-            "mode": "Highlighted slots" if manifest["configuration"]["optimizeHighlighted"] else "Normal grid",
+            "mode": "Highlighted slots"
+            if (manifest.get("configuration") or {}).get("optimizeHighlighted", False)
+            else "Normal grid",
             "image": screenshot,
             "markers": markers,
             "counts": Counter(marker["outcome"] for marker in markers),
@@ -99,6 +101,13 @@ def main():
     if options.runner:
         if not options.icons or not options.traineddata:
             parser.error("--runner requires --icons and --traineddata")
+        if options.output.resolve() in (path.resolve() for path in (options.catalog, options.report, options.runner)):
+            parser.error("--output must be separate from the catalog, report, and runner")
+        if options.output.is_file():
+            with options.output.open("rb") as previous:
+                generated_comparison = b"<title>Junk box scan comparison</title>" in previous.read(512)
+            if generated_comparison:
+                options.output.unlink(missing_ok=True)
         status = subprocess.run([
             str(options.runner.resolve()), "--fixtures", str(root),
             "--projected-items", str(options.catalog.resolve()),
@@ -111,11 +120,8 @@ def main():
     payload = json.dumps(comparisons, ensure_ascii=False).replace("<", "\\u003c")
     options.output.write_text(PAGE.replace("__COMPARISONS__", payload), encoding="utf-8")
     print(f"Comparison written to {options.output.resolve()}")
-    if any(
-        comparison["counts"].get(outcome, 0)
-        for comparison in comparisons
-        for outcome in ("Miss", "Wrong item", "False positive")
-    ):
+    passing = {"Correct", "Correct rejection", "Unscored"}
+    if any(comparison["counts"].keys() - passing for comparison in comparisons):
         return 2
     return status
 
@@ -188,11 +194,11 @@ PAGE = """<!doctype html>
 <script>
   const get = id => document.getElementById(id);
   const comparisons = JSON.parse(get('report-data').textContent);
-  const values = {
+  const values = Object.assign(Object.create(null), {
     'Correct': ['good','✓'], 'Correct rejection': ['good','−'],
     'Miss': ['bad','!'], 'Wrong item': ['bad','×'], 'False positive': ['bad','+'],
     'Unscored': ['unknown','?']
-  };
+  });
   function position(element, marker) {
     element.style.left = marker.x + '%';
     element.style.top = marker.y + '%';
@@ -220,16 +226,15 @@ PAGE = """<!doctype html>
     get('details').textContent = 'Select a marker to compare the expected and detected items.';
     frame.querySelectorAll('.pin').forEach(pin => pin.remove());
     rows.replaceChildren();
-    for (const [outcome, style] of Object.entries(values)) {
-      if (!view.counts[outcome]) continue;
+    for (const [outcome, count] of Object.entries(view.counts)) {
       const summary = document.createElement('span');
-      summary.className = style[0];
-      summary.textContent = outcome + ' ' + view.counts[outcome];
+      summary.className = values[outcome]?.[0] ?? 'bad';
+      summary.textContent = outcome + ' ' + count;
       get('counts').append(summary);
     }
     let visible = 0;
     for (const marker of view.markers) {
-      const [style, symbol] = values[marker.outcome] ?? ['unknown','?'];
+      const [style, symbol] = values[marker.outcome] ?? ['bad','!'];
       if (filter !== 'all' && style !== (filter === 'issues' ? 'bad' : 'unknown')) continue;
       visible++;
       const pin = document.createElement('button');

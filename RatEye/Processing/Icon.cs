@@ -197,16 +197,15 @@ namespace RatEye.Processing
 						RescaleIcon();
 						break;
 					case State.Scanned:
-						if (
+						if (_wishlistBorder)
+							VerifyLowConfidenceTemplateMatchWithOcr();
+						else if (
 							IconConfig.ScanMode == Config.Processing.Icon.ScanModes.TemplateMatching
 						)
 						{
-							if (!_wishlistBorder)
-							{
-								TemplateMatch();
-								if (IconConfig.ScanRotatedIcons)
-									TemplateMatch(true);
-							}
+							TemplateMatch();
+							if (IconConfig.ScanRotatedIcons)
+								TemplateMatch(true);
 							VerifyLowConfidenceTemplateMatchWithOcr();
 							if (_tiedTemplates != null)
 							{
