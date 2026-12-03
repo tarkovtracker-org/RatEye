@@ -84,6 +84,12 @@ such as marker search, OCR
 preprocessing/recognition, item matching, inventory grid detection/parsing,
 icon template matching, and `icon.ocr_verify`.
 
+Highlighted click scans record `icon.exact_label_fast` when they check a
+slot-aligned hover label before template search. If the highlighted scan
+finds no item, `inventory.normal_label_fallback` measures normal-grid slot
+selection and exact label verification. The fallback returns an item only
+when the label uniquely identifies a catalog entry of the correct size.
+
 ## Replaying multiple targets in one inventory image
 
 An inventory replay can add an `inventoryTargets` array to its manifest. Each

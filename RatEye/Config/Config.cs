@@ -13,6 +13,11 @@ namespace RatEye
         public static bool LogDebug { get; set; } = false;
 
         /// <summary>
+        /// Write intermediate image files when debug logging is enabled.
+        /// </summary>
+        public static bool LogDebugImages { get; set; } = true;
+
+        /// <summary>
         /// Path configuration object
         /// </summary>
         public Path PathConfig = new Path();

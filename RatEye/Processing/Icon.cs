@@ -471,7 +471,20 @@ namespace RatEye.Processing
 			}
 		}
 
-		private void VerifyLowConfidenceTemplateMatchWithOcr()
+		internal bool TryIdentifyInventoryLabel(bool fast = false)
+		{
+			if (_currentState == State.Scanned)
+				return _item != null;
+			VerifyLowConfidenceTemplateMatchWithOcr(anchorToInventorySlot: true, fastInventoryLabel: fast);
+			if (_item == null)
+				return false;
+			_currentState = State.Scanned;
+			return true;
+		}
+
+		private void VerifyLowConfidenceTemplateMatchWithOcr(
+			bool anchorToInventorySlot = false, bool fastInventoryLabel = false
+		)
 		{
 			// With a located slot, OCR can read the full label without including adjoining items.
 			float threshold = _slotBounds.HasValue
@@ -500,14 +513,28 @@ namespace RatEye.Processing
 				float minimumOcrConfidence = _wishlistBorder || _tiedTemplates != null || _detectionConfidence >= StrongTemplateConfidence
 					? MinimumOcrConfidenceForOverride
 					: 0f;
-				var verifiedItem = VerifyTitle(items, title, minimumOcrConfidence);
+				if (fastInventoryLabel && title == null)
+					return;
+				var verifiedItem = fastInventoryLabel
+					? FindUniqueExactShortName(items, ReadVerificationTitle(title, MinimumOcrConfidenceForOverride))
+					: VerifyTitle(items, title, minimumOcrConfidence);
+				if (verifiedItem == null && anchorToInventorySlot && !fastInventoryLabel && slotSize.X > 1)
+				{
+					// A long right-aligned name can extend beyond the compact crop, while
+					// artwork on the left of the full crop can overwhelm OCR.
+					using var wideTitle = GetVerificationTitle(compact: true, compactSlotWidth: 1.25f);
+					if (wideTitle != null)
+						verifiedItem = FindUniqueExactShortName(items, ReadVerificationTitle(
+							wideTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 150
+						));
+				}
 				if (verifiedItem == null)
 					return;
 
 				_item = verifiedItem;
 				_itemExtraInfo = null;
 				_detectionConfidence = 1;
-				if (_wishlistBorder && _slotBounds.HasValue)
+				if ((anchorToInventorySlot || _wishlistBorder) && _slotBounds.HasValue)
 				{
 					// The outline locates the slot. Convert its capture coordinates
 					// to the padded crop's origin, including crops clipped at an image edge.
@@ -530,7 +557,7 @@ namespace RatEye.Processing
 			}
 			finally
 			{
-				Timings.RecordSince("icon.ocr_verify", started);
+				Timings.RecordSince(fastInventoryLabel ? "icon.exact_label_fast" : "icon.ocr_verify", started);
 			}
 		}
 
@@ -588,7 +615,7 @@ namespace RatEye.Processing
 			}
 		}
 
-		private Bitmap GetVerificationTitle(bool compact = false)
+		private Bitmap GetVerificationTitle(bool compact = false, float compactSlotWidth = 0.75f)
 		{
 			if (_slotBounds is Rectangle slot)
 			{
@@ -600,7 +627,7 @@ namespace RatEye.Processing
 				int width = slot.Width - 2 * inset;
 				// On wide slots the short name is right-aligned, often beside bright artwork.
 				if (compact && slot.Width > ProcessingConfig.ScaledSlotSize * 1.5f)
-					width = (int)Math.Round(ProcessingConfig.ScaledSlotSize * 0.75f);
+					width = Math.Min(width, (int)Math.Round(ProcessingConfig.ScaledSlotSize * compactSlotWidth));
 				var title = new Rectangle(
 					slot.Right - inset - width, slot.Y + inset, width, height
 				);
