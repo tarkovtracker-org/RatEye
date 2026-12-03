@@ -162,6 +162,22 @@ public class ProcessingRegressionTests
 		);
 	}
 
+	[Theory]
+	[InlineData("[Soap", "Soap", false, true)]
+	[InlineData("| g@ NaCl", "NaCl", false, true)]
+	[InlineData("g NaCl", "NaCl", true, false)]
+	[InlineData("[- TP-200", "TP-200", false, true)]
+	[InlineData("Other Soap", "Soap", false, false)]
+	[InlineData("Soapbox", "Soap", false, false)]
+	[InlineData("NaC", "NaCl", false, false)]
+	public void Right_aligned_inventory_text_requires_corroboration_without_a_competing_label(
+		string wideText, string shortName, bool competingLabel, bool expected
+	)
+	{
+		RatStash.Item[] items = competingLabel ? [new() { Id = "other", ShortName = wideText }] : [];
+		Assert.Equal(expected, RatEye.Processing.Icon.CorroboratesRightAlignedShortName(items, wideText, shortName));
+	}
+
 	[Fact]
 	public void Inventory_locates_adjacent_current_ui_cells_from_one_pixel_borders()
 	{

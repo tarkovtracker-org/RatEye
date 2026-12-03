@@ -517,7 +517,9 @@ namespace RatEye.Processing
 					return;
 				var verifiedItem = fastInventoryLabel
 					? FindVerifiedShortName(items, ReadVerificationTitle(title, MinimumOcrConfidenceForOverride))
-					: VerifyTitle(items, title, minimumOcrConfidence);
+					: VerifyTitle(items, title, minimumOcrConfidence,
+						readRightAlignedLabel: anchorToInventorySlot && slotSize == Vector2.One
+					);
 				if (verifiedItem == null && anchorToInventorySlot && !fastInventoryLabel && slotSize.X > 1)
 				{
 					// A long right-aligned name can extend beyond the compact crop, while
@@ -561,7 +563,9 @@ namespace RatEye.Processing
 			}
 		}
 
-		private Item VerifyTitle(IEnumerable<Item> items, Bitmap title, float minimumOcrConfidence)
+		private Item VerifyTitle(
+			IEnumerable<Item> items, Bitmap title, float minimumOcrConfidence, bool readRightAlignedLabel
+		)
 		{
 			var verified = title == null
 				? null
@@ -577,14 +581,56 @@ namespace RatEye.Processing
 				?? FindVerifiedShortName(
 					items, ReadVerificationTitle(compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true)
 				);
-			if (verified != null || !_reconstructedGrid)
-				return verified;
-
 			// A hover tint can brighten the artwork behind the letters. Retrying with
 			// a higher luminance threshold keeps that artwork out of the label.
-			return FindVerifiedShortName(items, ReadVerificationTitle(
-				compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 125
-			));
+			if (verified == null && _reconstructedGrid)
+				verified = FindVerifiedShortName(items, ReadVerificationTitle(
+					compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 125
+				));
+			return verified ?? (readRightAlignedLabel ? VerifyRightAlignedTitle(items, compactTitle) : null);
+		}
+
+		private Item VerifyRightAlignedTitle(IEnumerable<Item> items, Bitmap title)
+		{
+			// Item art can overlap the left side of a one-cell title. A second, narrower
+			// read must agree with the ending of the wider read before accepting the label.
+			int width = (int)Math.Round(title.Width * 0.45f);
+			if (width < 2)
+				return null;
+			using var right = title.Crop(title.Width - width, 0, width, title.Height);
+			string wideText = null;
+			var item = ReadRightLabel(right, 110) ?? ReadRightLabel(right, 150);
+			if (item != null)
+				return item;
+
+			// Longer right-aligned labels can extend past the narrow retry.
+			int widerWidth = (int)Math.Round(title.Width * 0.65f);
+			using var widerRight = title.Crop(title.Width - widerWidth, 0, widerWidth, title.Height);
+			return ReadRightLabel(widerRight, 110);
+
+			Item ReadRightLabel(Bitmap crop, int threshold)
+			{
+				var candidate = FindUniqueExactShortName(items, ReadVerificationTitle(
+					crop, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: threshold
+				));
+				if (candidate == null)
+					return null;
+				wideText ??= ReadVerificationTitle(title, 0f, scaleGrayscale: true);
+				return CorroboratesRightAlignedShortName(items, wideText, candidate.ShortName) ? candidate : null;
+			}
+		}
+
+		internal static bool CorroboratesRightAlignedShortName(
+			IEnumerable<Item> items, string wideText, string shortName
+		)
+		{
+			string label = NormalizeOcrShortName(shortName);
+			string read = NormalizeOcrShortName(wideText);
+			if (label.Length == 0)
+				return false;
+			return read == label || (read.Length == label.Length + 2 && read[1] == ' '
+				&& read.EndsWith(label, StringComparison.Ordinal)
+				&& !items.Any(item => NormalizeOcrShortName(item.ShortName) == read));
 		}
 
 		private Item FindVerifiedShortName(IEnumerable<Item> items, string ocrText) =>
