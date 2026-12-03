@@ -29,13 +29,21 @@ public class TemplateTieTests
 		AssertRotatedTemplateResult(hasAlpha: false, wishlistBorder: true, mode: mode);
 
 	[Theory]
-	[InlineData(Config.Processing.Icon.ScanModes.TemplateMatching)]
-	[InlineData(Config.Processing.Icon.ScanModes.OCR)]
-	public void Wishlist_outline_accepts_a_unique_exact_label(Config.Processing.Icon.ScanModes mode)
+	[InlineData(Config.Processing.Icon.ScanModes.TemplateMatching, 21, 15)]
+	[InlineData(Config.Processing.Icon.ScanModes.TemplateMatching, -5, -7)]
+	[InlineData(Config.Processing.Icon.ScanModes.OCR, 21, 15)]
+	[InlineData(Config.Processing.Icon.ScanModes.OCR, -5, -7)]
+	public void Wishlist_outline_anchors_exact_label_matches_to_the_slot(
+		Config.Processing.Icon.ScanModes mode, int cropX, int cropY
+	)
 	{
 		using Fixture fixture = new(sameLabel: false, trainedData: true, unrelatedSharesLabel: false);
-		using var icon = fixture.NewIcon(wishlistBorder: true, mode: mode);
+		using var icon = fixture.NewIcon(wishlistBorder: true, mode: mode, position: new Vector2(cropX, cropY));
 		Assert.Equal("wanted", icon.Item?.Id);
+		Assert.Equal(
+			new Vector2(Math.Max(0, cropX) + 8, Math.Max(0, cropY) + 8),
+			icon.Position + icon.ItemPosition
+		);
 	}
 
 	private static void AssertRotatedTemplateResult(
@@ -199,13 +207,14 @@ public class TemplateTieTests
 
 		internal RatEye.Processing.Icon NewIcon(
 			bool wishlistBorder = false,
-			Config.Processing.Icon.ScanModes mode = Config.Processing.Icon.ScanModes.TemplateMatching
+			Config.Processing.Icon.ScanModes mode = Config.Processing.Icon.ScanModes.TemplateMatching,
+			Vector2? position = null
 		)
 		{
 			_engine.Config.ProcessingConfig.IconConfig.ScanMode = mode;
 			return new RatEye.Processing.Icon(
 				_source,
-				Vector2.Zero,
+				position ?? Vector2.Zero,
 				new Vector2(_source.Width, _source.Height),
 				_engine.Config,
 				ownsIcon: false,
