@@ -516,7 +516,7 @@ namespace RatEye.Processing
 				if (fastInventoryLabel && title == null)
 					return;
 				var verifiedItem = fastInventoryLabel
-					? FindUniqueExactShortName(items, ReadVerificationTitle(title, MinimumOcrConfidenceForOverride))
+					? FindVerifiedShortName(items, ReadVerificationTitle(title, MinimumOcrConfidenceForOverride))
 					: VerifyTitle(items, title, minimumOcrConfidence);
 				if (verifiedItem == null && anchorToInventorySlot && !fastInventoryLabel && slotSize.X > 1)
 				{
@@ -524,7 +524,7 @@ namespace RatEye.Processing
 					// artwork on the left of the full crop can overwhelm OCR.
 					using var wideTitle = GetVerificationTitle(compact: true, compactSlotWidth: 1.25f);
 					if (wideTitle != null)
-						verifiedItem = FindUniqueExactShortName(items, ReadVerificationTitle(
+						verifiedItem = FindVerifiedShortName(items, ReadVerificationTitle(
 							wideTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 150
 						));
 				}
@@ -565,16 +565,16 @@ namespace RatEye.Processing
 		{
 			var verified = title == null
 				? null
-				: FindUniqueExactShortName(items, ReadVerificationTitle(title, minimumOcrConfidence));
+				: FindVerifiedShortName(items, ReadVerificationTitle(title, minimumOcrConfidence));
 			if (verified != null || !_slotBounds.HasValue)
 				return verified;
 
 			using Bitmap compactTitle = GetVerificationTitle(compact: true);
 			if (compactTitle == null)
 				return null;
-			verified = FindUniqueExactShortName(items, ReadVerificationTitle(compactTitle, minimumOcrConfidence))
+			verified = FindVerifiedShortName(items, ReadVerificationTitle(compactTitle, minimumOcrConfidence))
 				// Small glyphs can lose strokes when thresholded at capture resolution.
-				?? FindUniqueExactShortName(
+				?? FindVerifiedShortName(
 					items, ReadVerificationTitle(compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true)
 				);
 			if (verified != null || !_reconstructedGrid)
@@ -582,10 +582,13 @@ namespace RatEye.Processing
 
 			// A hover tint can brighten the artwork behind the letters. Retrying with
 			// a higher luminance threshold keeps that artwork out of the label.
-			return FindUniqueExactShortName(items, ReadVerificationTitle(
+			return FindVerifiedShortName(items, ReadVerificationTitle(
 				compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 125
 			));
 		}
+
+		private Item FindVerifiedShortName(IEnumerable<Item> items, string ocrText) =>
+			FindUniqueExactShortName(items, ocrText, allowInventoryAlias: _slotBounds.HasValue && _tiedTemplates == null);
 
 		private string ReadVerificationTitle(
 			Bitmap title, float minimumOcrConfidence, bool scaleGrayscale = false, int threshold = 110
@@ -653,14 +656,22 @@ namespace RatEye.Processing
 			}
 		}
 
-		internal static Item FindUniqueExactShortName(IEnumerable<Item> items, string ocrText)
+		internal static Item FindUniqueExactShortName(
+			IEnumerable<Item> items, string ocrText, bool allowInventoryAlias = false
+		)
 		{
 			var normalizedText = NormalizeOcrShortName(ocrText);
 			if (string.IsNullOrWhiteSpace(normalizedText))
 				return null;
 
+			// Tarkov displays "Toothpast" in the inventory slot, while the catalog spells it "Toothpaste".
+			string catalogLabel = allowInventoryAlias && normalizedText == "toothpast" ? "toothpaste" : normalizedText;
 			var matches = items
-				.Where(item => NormalizeOcrShortName(item.ShortName) == normalizedText)
+				.Where(item =>
+				{
+					string shortName = NormalizeOcrShortName(item.ShortName);
+					return shortName == normalizedText || shortName == catalogLabel;
+				})
 				.Take(2)
 				.ToList();
 			return matches.Count == 1 ? matches[0] : null;
