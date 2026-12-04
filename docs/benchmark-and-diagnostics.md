@@ -92,7 +92,9 @@ finds no item, `inventory.normal_label_fallback` measures normal-grid slot
 selection and exact label verification. The fallback returns an item only
 when the label uniquely identifies a catalog entry of the correct size.
 The template timings report loading and comparison separately for both
-upright and rotated passes.
+upright and rotated passes. A cold batch reuses the rendered background for
+templates of the same pixel size and tint. The cache stores the same final
+template pixels with or without batch reuse.
 
 ## Replaying multiple targets in one inventory image
 

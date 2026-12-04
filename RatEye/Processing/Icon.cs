@@ -205,6 +205,7 @@ namespace RatEye.Processing
 		}
 
 		private State _currentState = State.Default;
+		private bool _hasStrongInventoryLabel;
 
 		private void SatisfyState(State targetState)
 		{
@@ -643,12 +644,13 @@ namespace RatEye.Processing
 		internal bool TryIdentifyInventoryLabel(bool fast = false, bool requireStrongEvidence = false)
 		{
 			if (_currentState == State.Scanned)
-				return _item != null;
+				return _item != null && (!requireStrongEvidence || _hasStrongInventoryLabel);
 			VerifyLowConfidenceTemplateMatchWithOcr(
 				anchorToInventorySlot: true, fastInventoryLabel: fast, requireStrongEvidence: requireStrongEvidence
 			);
 			if (_item == null)
 				return false;
+			_hasStrongInventoryLabel = fast || requireStrongEvidence;
 			_currentState = State.Scanned;
 			return true;
 		}

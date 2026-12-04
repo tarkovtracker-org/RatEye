@@ -14,6 +14,17 @@ namespace RatEyeTest;
 
 public class TemplateTieTests
 {
+	[Fact]
+	public void A_cached_normal_label_is_not_reused_as_strong_evidence()
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: true, unrelatedSharesLabel: false);
+		using var icon = fixture.NewIcon();
+		Assert.True(icon.TryIdentifyInventoryLabel());
+		Assert.False(icon.TryIdentifyInventoryLabel(requireStrongEvidence: true));
+		Assert.True(icon.TryIdentifyInventoryLabel());
+		Assert.Equal("wanted", icon.Item?.Id);
+	}
+
 	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
