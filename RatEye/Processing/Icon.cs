@@ -18,6 +18,7 @@ namespace RatEye.Processing
 	{
 		private const float OcrVerificationThreshold = 0.7f;
 		private const float InventoryOcrVerificationThreshold = 0.85f;
+		private const float OneCellOcrVerificationThreshold = 0.95f;
 		private const float StrongTemplateConfidence = 0.8f;
 		private const float MinimumOcrConfidenceForOverride = 0.75f;
 		private const float MinimumSharedDogtagConfidence = 0.9f;
@@ -425,7 +426,10 @@ namespace RatEye.Processing
 				double runnerUp = double.NegativeInfinity;
 				foreach (var candidate in candidates)
 				{
-					double score = ScoreLowerDogtagArtwork(source, _config.IconManager.GetIconPath(candidate));
+					// Use the lower artwork to distinguish the red, green, and ferrum designs.
+					double score = ScoreOpaqueArtwork(
+						source, _config.IconManager.GetIconPath(candidate), topFraction: 0.58, bottomFraction: 1
+					);
 					if (double.IsNaN(score) || double.IsInfinity(score))
 						return;
 					if (score > bestScore)
@@ -450,20 +454,24 @@ namespace RatEye.Processing
 			}
 		}
 
-		private static double ScoreLowerDogtagArtwork(Mat source, string path)
+		private static double ScoreOpaqueArtwork(Mat source, string path, double topFraction, double bottomFraction)
 		{
 			if (string.IsNullOrEmpty(path))
 				return double.NaN;
 			using var artwork = Cv2.ImRead(path, ImreadModes.Unchanged);
-			if (artwork.Empty() || artwork.Channels() != 4 || artwork.Width > source.Width || artwork.Height > source.Height)
+			if (artwork.Empty() || artwork.Channels() != 4)
 				return double.NaN;
+			// A template larger than the padded crop cannot represent this slot.
+			if (artwork.Width > source.Width || artwork.Height > source.Height)
+				return double.NegativeInfinity;
 			using var alpha = new Mat();
 			Cv2.ExtractChannel(artwork, alpha, 3);
 			using var mask = alpha.Threshold(200, 255, ThresholdTypes.Binary);
-			// The upper half can carry a label or a cursor tint. Correlate the
-			// opaque lower artwork to distinguish the red, green, and ferrum designs.
-			int cutoff = (int)Math.Round(artwork.Height * 0.58);
-			mask.Rectangle(new OpenCvSharp.Rect(0, 0, mask.Width, cutoff), Scalar.Black, -1);
+			int top = (int)Math.Round(artwork.Height * topFraction);
+			int bottom = (int)Math.Round(artwork.Height * bottomFraction);
+			mask.Rectangle(new OpenCvSharp.Rect(0, 0, mask.Width, top), Scalar.Black, -1);
+			if (bottom < mask.Height)
+				mask.Rectangle(new OpenCvSharp.Rect(0, bottom, mask.Width, mask.Height - bottom), Scalar.Black, -1);
 			if (Cv2.CountNonZero(mask) == 0)
 				return double.NaN;
 			using var color = artwork.CvtColor(ColorConversionCodes.BGRA2BGR);
@@ -520,6 +528,8 @@ namespace RatEye.Processing
 				icons,
 				icon =>
 				{
+					if (source.Width < icon.Value.Width || source.Height < icon.Value.Height)
+						return;
 					using var matches = source.MatchTemplate(icon.Value, TemplateMatchModes.SqDiffNormed);
 					matches.MinMaxLoc(out var distance, out _, out var position, out _);
 					double confidence = 1 - distance;
@@ -663,7 +673,11 @@ namespace RatEye.Processing
 			float threshold = _slotBounds.HasValue
 				? InventoryOcrVerificationThreshold
 				: OcrVerificationThreshold;
-			if (_tiedTemplates == null && _detectionConfidence >= threshold)
+			// Plain hover backgrounds can inflate a one-cell template score. Keep checking
+			// the label for these common slot sizes even after a plausible artwork match.
+			bool verifyOneCellTitle = _slotBounds.HasValue && IconSlotSize() == Vector2.One
+				&& _detectionConfidence >= threshold && _detectionConfidence < OneCellOcrVerificationThreshold;
+			if (_tiedTemplates == null && _detectionConfidence >= threshold && !verifyOneCellTitle)
 				return;
 
 			var tesseractLanguage = GetTesseractLanguage();
@@ -691,7 +705,7 @@ namespace RatEye.Processing
 				var verifiedItem = fastInventoryLabel
 					? FindVerifiedShortName(items, ReadVerificationTitle(title, MinimumOcrConfidenceForOverride))
 					: VerifyTitle(items, title, minimumOcrConfidence,
-						readRightAlignedLabel: anchorToInventorySlot && slotSize == Vector2.One
+						readRightAlignedLabel: (anchorToInventorySlot || verifyOneCellTitle) && slotSize == Vector2.One
 					);
 				if (verifiedItem == null && anchorToInventorySlot && !fastInventoryLabel && slotSize.X > 1)
 				{
@@ -726,7 +740,7 @@ namespace RatEye.Processing
 					_tiedTemplates = null;
 				}
 				Logger.LogDebug(
-					$"Verified low-confidence template match as '{verifiedItem.ShortName}' using icon title OCR."
+					$"Verified inventory item '{verifiedItem.ShortName}' using its label."
 				);
 			}
 			finally
@@ -750,16 +764,51 @@ namespace RatEye.Processing
 				return null;
 			verified = FindVerifiedShortName(items, ReadVerificationTitle(compactTitle, minimumOcrConfidence))
 				// Small glyphs can lose strokes when thresholded at capture resolution.
-				?? FindVerifiedShortName(
+				?? FindVerifiedShortNameWithArtwork(
 					items, ReadVerificationTitle(compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true)
 				);
 			// A hover tint can brighten the artwork behind the letters. Retrying with
 			// a higher luminance threshold keeps that artwork out of the label.
-			if (verified == null && _reconstructedGrid)
+			if (verified == null && (_reconstructedGrid || readRightAlignedLabel))
 				verified = FindVerifiedShortName(items, ReadVerificationTitle(
-					compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 125
+					compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true,
+					threshold: readRightAlignedLabel ? 150 : 125
 				));
-			return verified ?? (readRightAlignedLabel ? VerifyRightAlignedTitle(items, compactTitle) : null);
+			return verified ?? (readRightAlignedLabel
+				? FindVerifiedShortNameWithArtwork(items, ReadVerificationTitle(
+					compactTitle, MinimumOcrConfidenceForOverride, scaleGrayscale: true, threshold: 130, removeBottomArtwork: true
+				)) ?? VerifyRightAlignedTitle(items, compactTitle)
+				: null);
+		}
+
+		private Item FindVerifiedShortNameWithArtwork(IEnumerable<Item> items, string label)
+		{
+			Item exact = FindVerifiedShortName(items, label);
+			if (exact != null || _tiedTemplates != null || !_slotBounds.HasValue)
+				return exact;
+			string text = NormalizeOcrShortName(label);
+			if (text.Length < 3)
+				return null;
+			string catalogLabel = GetInventoryCatalogLabel(text);
+			var candidates = items.Where(item => MatchesShortName(item, text, catalogLabel)).ToArray();
+			if (candidates.Length < 2 || candidates.Length > 8)
+				return null;
+
+			SatisfyState(State.Rescaled);
+			using var bitmap = _scaledIcon.ToMat();
+			using var source = bitmap.Channels() == 4 ? bitmap.CvtColor(ColorConversionCodes.BGRA2BGR) : bitmap.Clone();
+			// The title determines the candidate set. Compare only opaque artwork away
+			// from the label, the count, and the status glyphs to choose between variants.
+			var ranked = candidates.Select(item => (
+				Item: item,
+				Score: ScoreOpaqueArtwork(source, _config.IconManager.GetIconPath(item), topFraction: 0.2, bottomFraction: 0.8)
+			)).OrderByDescending(result => result.Score).ToArray();
+			double bestScore = ranked[0].Score;
+			double minimumLead = bestScore >= 0.95 ? 0.06 : 0.10;
+			return ranked.All(result => !double.IsNaN(result.Score) && !double.IsPositiveInfinity(result.Score))
+				&& bestScore >= 0.80 && bestScore - ranked[1].Score >= minimumLead
+				? ranked[0].Item
+				: null;
 		}
 
 		private Item VerifyRightAlignedTitle(IEnumerable<Item> items, Bitmap title)
@@ -809,7 +858,8 @@ namespace RatEye.Processing
 			FindUniqueExactShortName(items, ocrText, allowInventoryAlias: _slotBounds.HasValue && _tiedTemplates == null);
 
 		private string ReadVerificationTitle(
-			Bitmap title, float minimumOcrConfidence, bool scaleGrayscale = false, int threshold = 110
+			Bitmap title, float minimumOcrConfidence, bool scaleGrayscale = false, int threshold = 110,
+			bool removeBottomArtwork = false
 		)
 		{
 			using var titleMat = title.ToMat();
@@ -820,6 +870,18 @@ namespace RatEye.Processing
 				? gray.Resize(new OpenCvSharp.Size(), 4, 4, InterpolationFlags.Cubic)
 				: null;
 			using var binary = (scaledGray ?? gray).Threshold(threshold, 255, ThresholdTypes.BinaryInv);
+			if (removeBottomArtwork)
+			{
+				// Bright artwork can enter from below the label. An outline around the
+				// foreground letters keeps their pixels separate from that artwork.
+				int bottom = binary.Height - 1;
+				int width = binary.Width;
+				for (int x = 0; x < width; x++)
+				{
+					if (binary.At<byte>(bottom, x) == 0)
+						Cv2.FloodFill(binary, new OpenCvSharp.Point(x, bottom), Scalar.White);
+				}
+			}
 			using var enlarged = scaleGrayscale ? null : binary.Resize(
 				new OpenCvSharp.Size(), 3, 3, InterpolationFlags.Cubic
 			);
@@ -882,18 +944,31 @@ namespace RatEye.Processing
 			if (string.IsNullOrWhiteSpace(normalizedText))
 				return null;
 
-			// Tarkov displays "Toothpast" in the inventory slot, while the catalog spells it "Toothpaste".
-			string catalogLabel = allowInventoryAlias && normalizedText == "toothpast" ? "toothpaste" : normalizedText;
+			string catalogLabel = allowInventoryAlias ? GetInventoryCatalogLabel(normalizedText) : normalizedText;
 			var matches = items
-				.Where(item =>
-				{
-					string shortName = NormalizeOcrShortName(item.ShortName);
-					return shortName == normalizedText || shortName == catalogLabel;
-				})
+				.Where(item => MatchesShortName(item, normalizedText, catalogLabel))
 				.Take(2)
 				.ToList();
 			return matches.Count == 1 ? matches[0] : null;
 		}
+
+		private static bool MatchesShortName(Item item, string visibleLabel, string catalogLabel)
+		{
+			string shortName = NormalizeOcrShortName(item.ShortName);
+			return shortName == visibleLabel || shortName == catalogLabel;
+		}
+
+		// The inventory renders some names shorter than the catalog's short labels.
+		private static string GetInventoryCatalogLabel(string label) => label switch
+		{
+			"toothpast" => "toothpaste",
+			"aks-74u b" => "aks-74u bak.",
+			"bunkhous" => "bunkhouse",
+			"mosin mn" => "mosin mng",
+			"shestyork" => "shestyorka",
+			"ultra nosl" => "ultra nosler",
+			_ => label,
+		};
 
 		internal static string NormalizeOcrShortName(string value)
 		{

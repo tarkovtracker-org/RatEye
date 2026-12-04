@@ -797,7 +797,62 @@ namespace RatEye.Processing
 				return normal;
 			if (primary?.TryIdentifySharedDogtag() == false)
 				primary.TryIdentifyBlackDivisionDogtag();
-			return primary;
+			return primary?.Item != null ? primary : LocateFaintSlot(position) ?? primary;
+		}
+
+		private Icon LocateFaintSlot(Vector2 position)
+		{
+			long started = ProcessingTimings.Start();
+			try
+			{
+				int slotSize = (int)Math.Round(ProcessingConfig.ScaledSlotSize);
+				if (slotSize < 4)
+					return null;
+				int radius = 3 * slotSize;
+				var region = new Rect(position.X - radius, position.Y - radius, 2 * radius, 2 * radius)
+					.Intersect(new Rect(0, 0, _image.Width, _image.Height));
+				if (region.Width < slotSize || region.Height < slotSize)
+					return null;
+				using var local = new Mat(_image, region);
+				using var hsv = local.CvtColor(ColorConversionCodes.BGR2HSV_FULL);
+				// Stash dividers can be almost neutral and brighter than the normal grid range.
+				using var lines = hsv.InRange(new Scalar(0, 10, 66), new Scalar(255, 66, 122));
+				int lineLength = Math.Max(3, slotSize / 2);
+				using var horizontalShape = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(lineLength, 1));
+				using var verticalShape = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(1, lineLength));
+				using var horizontal = lines.MorphologyEx(MorphTypes.Open, horizontalShape);
+				using var vertical = lines.MorphologyEx(MorphTypes.Open, verticalShape);
+				using var grid = new Mat();
+				Cv2.BitwiseOr(horizontal, vertical, grid);
+				using var close = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
+				Cv2.MorphologyEx(grid, grid, MorphTypes.Close, close);
+
+				int tolerance = Math.Max(3, (int)Math.Ceiling(slotSize * 0.08));
+				var relative = position - new Vector2(region.X, region.Y);
+				var slot = grid.FindContoursAsArray(RetrievalModes.List, ContourApproximationModes.ApproxSimple)
+					.Select(Cv2.BoundingRect)
+					.Where(bounds => Icon.ContainsWishlistPosition(GetRelativeSlotBounds(bounds, 0, 0), relative)
+						&& IsSlotAlignedDimension(bounds.Width, slotSize, tolerance)
+						&& IsSlotAlignedDimension(bounds.Height, slotSize, tolerance)
+						&& HasGridOutline(grid, bounds))
+					.OrderBy(bounds => bounds.Width * bounds.Height)
+					.FirstOrDefault();
+				if (slot.Width == 0 || slot.Height == 0)
+					return null;
+				slot.X += region.X;
+				slot.Y += region.Y;
+				int padding = slotSize / 8;
+				var icon = CreateSlotIcon(slot, new Rect(
+					slot.X - padding, slot.Y - padding, slot.Width + 2 * padding, slot.Height + 2 * padding
+				), reconstructedGrid: true);
+				if (icon.TryIdentifyInventoryLabel(requireStrongEvidence: true))
+					return icon;
+				return icon.Item != null && icon.DetectionConfidence >= 0.92f ? icon : null;
+			}
+			finally
+			{
+				Timings.RecordSince("inventory.faint_slot_fallback", started);
+			}
 		}
 
 		private Icon FindNormalSlotWithVerifiedLabel(Vector2 position, bool beforeTemplateSearch)
