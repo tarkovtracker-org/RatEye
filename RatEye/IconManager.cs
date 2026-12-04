@@ -136,6 +136,17 @@ namespace RatEye
 
         #region Icon loading
 
+        internal bool HasCurrentStaticIconSize(Vector2 slotSize)
+        {
+            lock (_staticIconLoadLock)
+            {
+                return _staticIconSourceHashes.Count != 0
+                    && _loadedStaticIconSizes.Contains(slotSize)
+                    && Volatile.Read(ref _staticIconSourceGeneration) == _committedStaticIconSourceGeneration
+                    && DateTime.UtcNow < _nextStaticIconSourceFallbackPollUtc;
+            }
+        }
+
         internal void EnsureStaticIconsLoaded(Vector2 slotSize)
         {
             lock (_staticIconLoadLock)

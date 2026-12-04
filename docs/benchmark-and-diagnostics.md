@@ -85,10 +85,14 @@ preprocessing/recognition, item matching, inventory grid detection/parsing,
 icon template matching, and `icon.ocr_verify`.
 
 Highlighted click scans record `icon.exact_label_fast` when they check a
-slot-aligned hover label before template search. If the highlighted scan
+slot-aligned hover label before template search. If the required templates
+are cold, `inventory.normal_label_fast` measures the alternate grid crop's
+high-confidence label check before the search. If the highlighted scan
 finds no item, `inventory.normal_label_fallback` measures normal-grid slot
 selection and exact label verification. The fallback returns an item only
 when the label uniquely identifies a catalog entry of the correct size.
+The template timings report loading and comparison separately for both
+upright and rotated passes.
 
 ## Replaying multiple targets in one inventory image
 

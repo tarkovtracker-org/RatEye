@@ -408,12 +408,15 @@ public class RatEyeCacheTests
 		try
 		{
 			using IconManager manager = new(config, Path.Combine(root, "cache"));
+			Assert.False(manager.HasCurrentStaticIconSize(new Vector2(1, 1)));
 			manager.EnsureStaticIconsLoaded(new Vector2(1, 1));
 			Mat original = manager.StaticIcons[new Vector2(1, 1)].Values.Single();
+			Assert.True(manager.HasCurrentStaticIconSize(new Vector2(1, 1)));
 
 			File.WriteAllBytes(iconPath, secondVersion);
 			File.SetLastWriteTimeUtc(iconPath, sourceTimestamp);
 			manager.InvalidateStaticIconSources();
+			Assert.False(manager.HasCurrentStaticIconSize(new Vector2(1, 1)));
 			manager.EnsureStaticIconsLoaded(new Vector2(1, 1));
 			Mat replacement = manager.StaticIcons[new Vector2(1, 1)].Values.Single();
 

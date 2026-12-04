@@ -785,9 +785,23 @@ namespace RatEye.Processing
 			if (highlighted != null && CanReadHighlightedLabel(highlighted, position)
 				&& highlighted.TryIdentifyInventoryLabel(fast: true))
 				return highlighted;
+			// A different grid crop can recover a clear label hidden by the hover tint.
+			// Require the same slot geometry and confidence as the direct label path
+			// before accepting it ahead of an artwork search.
+			if (highlighted?.RequiresTemplateLoad() == true
+				&& FindNormalSlotWithVerifiedLabel(position, beforeTemplateSearch: true) is { } exact)
+				return exact;
 			if (primary?.Item != null)
 				return primary;
+			if (FindNormalSlotWithVerifiedLabel(position, beforeTemplateSearch: false) is { } normal)
+				return normal;
+			if (primary?.TryIdentifySharedDogtag() == false)
+				primary.TryIdentifyBlackDivisionDogtag();
+			return primary;
+		}
 
+		private Icon FindNormalSlotWithVerifiedLabel(Vector2 position, bool beforeTemplateSearch)
+		{
 			// Hover and wishlist colors can both be absent. Reuse the normal grid for geometry,
 			// but require the clicked slot's exact label before trusting that alternate crop.
 			long started = ProcessingTimings.Start();
@@ -798,16 +812,14 @@ namespace RatEye.Processing
 				);
 				_normalFallback.SatisfyState(State.GridParsed);
 				var normal = _normalFallback.FindNormalSlot(position);
-				if (normal?.TryIdentifyInventoryLabel() == true)
-					return normal;
+				if (normal is null || (beforeTemplateSearch && !CanReadHighlightedLabel(normal, position)))
+					return null;
+				return normal.TryIdentifyInventoryLabel(requireStrongEvidence: beforeTemplateSearch) ? normal : null;
 			}
 			finally
 			{
-				Timings.RecordSince("inventory.normal_label_fallback", started);
+				Timings.RecordSince(beforeTemplateSearch ? "inventory.normal_label_fast" : "inventory.normal_label_fallback", started);
 			}
-			if (primary?.TryIdentifySharedDogtag() == false)
-				primary.TryIdentifyBlackDivisionDogtag();
-			return primary;
 		}
 
 		private bool CanReadHighlightedLabel(Icon highlighted, Vector2 position)

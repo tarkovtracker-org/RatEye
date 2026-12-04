@@ -282,13 +282,17 @@ namespace RatEye.Processing
 			var iconManager = _config.IconManager;
 			var iconSlotSize = IconSlotSize();
 			var slotSize = rotated ? new Vector2(iconSlotSize.Y, iconSlotSize.X) : iconSlotSize;
+			long loadStarted = ProcessingTimings.Start();
 			iconManager.EnsureStaticIconsLoaded(slotSize);
+			Timings.RecordSince(rotated ? "icon.template_load_rotated" : "icon.template_load", loadStarted);
 			iconManager.StaticIconsLock.EnterReadLock();
 			try
 			{
 				if (iconManager.StaticIcons.TryGetValue(slotSize, out var icons))
 				{
+					long searchStarted = ProcessingTimings.Start();
 					var (confidence, matches) = FindBestTemplates(source, icons);
+					Timings.RecordSince(rotated ? "icon.template_search_rotated" : "icon.template_search", searchStarted);
 					if (confidence >= _bestTemplateConfidence)
 					{
 						foreach (var (key, position) in matches)
@@ -549,6 +553,14 @@ namespace RatEye.Processing
 			return new Vector2((int)x, (int)y);
 		}
 
+		internal bool RequiresTemplateLoad()
+		{
+			var slotSize = IconSlotSize();
+			var iconManager = _config.IconManager;
+			return !iconManager.HasCurrentStaticIconSize(slotSize)
+				|| (IconConfig.ScanRotatedIcons && !iconManager.HasCurrentStaticIconSize(slotSize.Flipped));
+		}
+
 		/// <summary>
 		/// Perform optical character recognition on the scaled icon image.
 		/// </summary>
@@ -628,11 +640,13 @@ namespace RatEye.Processing
 			}
 		}
 
-		internal bool TryIdentifyInventoryLabel(bool fast = false)
+		internal bool TryIdentifyInventoryLabel(bool fast = false, bool requireStrongEvidence = false)
 		{
 			if (_currentState == State.Scanned)
 				return _item != null;
-			VerifyLowConfidenceTemplateMatchWithOcr(anchorToInventorySlot: true, fastInventoryLabel: fast);
+			VerifyLowConfidenceTemplateMatchWithOcr(
+				anchorToInventorySlot: true, fastInventoryLabel: fast, requireStrongEvidence: requireStrongEvidence
+			);
 			if (_item == null)
 				return false;
 			_currentState = State.Scanned;
@@ -640,7 +654,7 @@ namespace RatEye.Processing
 		}
 
 		private void VerifyLowConfidenceTemplateMatchWithOcr(
-			bool anchorToInventorySlot = false, bool fastInventoryLabel = false
+			bool anchorToInventorySlot = false, bool fastInventoryLabel = false, bool requireStrongEvidence = false
 		)
 		{
 			// With a located slot, OCR can read the full label without including adjoining items.
@@ -667,7 +681,7 @@ namespace RatEye.Processing
 				using Bitmap title = GetVerificationTitle();
 				// A blue outline can locate a slot without supporting a reliable comparison
 				// to the template backgrounds. Accept that fallback only on exact label evidence.
-				float minimumOcrConfidence = _wishlistBorder || _tiedTemplates != null || _detectionConfidence >= StrongTemplateConfidence
+				float minimumOcrConfidence = requireStrongEvidence || _wishlistBorder || _tiedTemplates != null || _detectionConfidence >= StrongTemplateConfidence
 					? MinimumOcrConfidenceForOverride
 					: 0f;
 				if (fastInventoryLabel && title == null)
