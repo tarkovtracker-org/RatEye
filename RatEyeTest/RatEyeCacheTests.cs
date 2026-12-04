@@ -14,6 +14,40 @@ namespace RatEyeTest;
 public class RatEyeCacheTests
 {
 	[Fact]
+	public void Cold_templates_keep_their_own_background_tint()
+	{
+		string root = Path.Combine(Path.GetTempPath(), "RatEye-template-background-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		Config config = CreateConfig(root);
+		config.ProcessingConfig.UseCache = false;
+		config.ProcessingConfig.InventoryConfig.OptimizeHighlighted = false;
+		try
+		{
+			var items = new[] { ("one", TaxonomyColor.Blue), ("two", TaxonomyColor.Red), ("three", TaxonomyColor.Blue) }
+				.Select(entry => new Item
+				{
+					Id = entry.Item1, Name = entry.Item1, ShortName = entry.Item1,
+					Width = 1, Height = 1, BackgroundColor = entry.Item2,
+				}).ToArray();
+			config.RatStashDB = Database.FromItems(items);
+			foreach (var item in items)
+				WriteIcon(Path.Combine(root, item.Id + ".png"));
+
+			using IconManager manager = new(config, Path.Combine(root, "cache"));
+			manager.EnsureStaticIconsLoaded(new Vector2(1, 1));
+			var templates = manager.StaticIcons[new Vector2(1, 1)];
+			var byId = templates.ToDictionary(entry => Path.GetFileNameWithoutExtension(entry.Key), entry => entry.Value);
+			Assert.Equal(0, Cv2.Norm(byId["one"], byId["three"], NormTypes.L1));
+			Assert.True(Cv2.Norm(byId["one"], byId["two"], NormTypes.L1) > 0);
+		}
+		finally
+		{
+			config.ProcessingConfig.InspectionConfig.Marker?.Dispose();
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
 	public void Corrupt_cached_icon_is_regenerated_atomically()
 	{
 		string root = Path.Combine(
@@ -408,12 +442,15 @@ public class RatEyeCacheTests
 		try
 		{
 			using IconManager manager = new(config, Path.Combine(root, "cache"));
+			Assert.False(manager.HasCurrentStaticIconSize(new Vector2(1, 1)));
 			manager.EnsureStaticIconsLoaded(new Vector2(1, 1));
 			Mat original = manager.StaticIcons[new Vector2(1, 1)].Values.Single();
+			Assert.True(manager.HasCurrentStaticIconSize(new Vector2(1, 1)));
 
 			File.WriteAllBytes(iconPath, secondVersion);
 			File.SetLastWriteTimeUtc(iconPath, sourceTimestamp);
 			manager.InvalidateStaticIconSources();
+			Assert.False(manager.HasCurrentStaticIconSize(new Vector2(1, 1)));
 			manager.EnsureStaticIconsLoaded(new Vector2(1, 1));
 			Mat replacement = manager.StaticIcons[new Vector2(1, 1)].Values.Single();
 

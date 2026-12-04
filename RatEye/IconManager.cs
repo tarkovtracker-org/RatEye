@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -135,6 +136,17 @@ namespace RatEye
         }
 
         #region Icon loading
+
+        internal bool HasCurrentStaticIconSize(Vector2 slotSize)
+        {
+            lock (_staticIconLoadLock)
+            {
+                return _staticIconSourceHashes.Count != 0
+                    && _loadedStaticIconSizes.Contains(slotSize)
+                    && Volatile.Read(ref _staticIconSourceGeneration) == _committedStaticIconSourceGeneration
+                    && DateTime.UtcNow < _nextStaticIconSourceFallbackPollUtc;
+            }
+        }
 
         internal void EnsureStaticIconsLoaded(Vector2 slotSize)
         {
@@ -467,6 +479,7 @@ namespace RatEye
             }
 
             var loadedIcons = new Dictionary<Vector2, Dictionary<string, Mat>>();
+            var backgrounds = new ConcurrentDictionary<(OpenCvSharp.Size Size, Scalar Tint), Lazy<Mat>>();
             int sourceSnapshotChanged = 0;
             try
             {
@@ -569,7 +582,7 @@ namespace RatEye
                                         Logger.LogDebug("Skipping icon without visible pixels: " + iconPath);
                                         return;
                                     }
-                                    icon = GetIconWithBackground(mat, item);
+                                    icon = GetIconWithBackground(mat, item, backgrounds);
                                 }
 
                                 // Do not add the icon to the list, if its size cannot be converted to slots
@@ -623,6 +636,12 @@ namespace RatEye
             {
                 DisposeIconCollection(loadedIcons);
                 throw;
+            }
+            finally
+            {
+                foreach (var background in backgrounds.Values)
+                    if (background.IsValueCreated)
+                        background.Value.Dispose();
             }
 
             if (_config.ProcessingConfig.UseCache)
@@ -753,16 +772,15 @@ namespace RatEye
                 var staleCutoff = utcNow - maxAge;
                 var temporaryCutoff = utcNow - MaxTemporaryCacheFileAge;
 
-                foreach (var path in Directory.EnumerateFiles(cacheDirectory, "*.bmp", SearchOption.TopDirectoryOnly))
+                foreach (var file in new DirectoryInfo(cacheDirectory).EnumerateFiles("*.bmp", SearchOption.TopDirectoryOnly))
                 {
-                    var file = new FileInfo(path);
                     var isTemporary = file.Name.EndsWith(".tmp.bmp", StringComparison.OrdinalIgnoreCase);
                     if (
                         (isTemporary && file.LastWriteTimeUtc <= temporaryCutoff)
                         || file.LastWriteTimeUtc <= staleCutoff
                     )
                     {
-                        DeleteCacheFileBestEffort(path);
+                        DeleteCacheFileBestEffort(file.FullName);
                         continue;
                     }
 
@@ -772,6 +790,8 @@ namespace RatEye
 
                 var totalBytes = cacheFiles.Sum(entry => entry.length);
                 var fileCount = cacheFiles.Count;
+                if (totalBytes <= maxBytes && fileCount <= maxFiles)
+                    return;
                 foreach (var entry in cacheFiles.OrderBy(entry => entry.file.LastWriteTimeUtc))
                 {
                     if (totalBytes <= maxBytes && fileCount <= maxFiles)
@@ -808,41 +828,24 @@ namespace RatEye
         /// </summary>
         /// <param name="transparentIcon">The transparent icon of the item</param>
         /// <param name="item">The item of the icon</param>
+        /// <param name="backgrounds">Read-only backgrounds shared within this template load.</param>
         /// <returns>8UC3 matrix of transparent icon with blended background</returns>
-        private Mat GetIconWithBackground(Mat transparentIcon, Item item)
+        private Mat GetIconWithBackground(
+            Mat transparentIcon,
+            Item item,
+            ConcurrentDictionary<(OpenCvSharp.Size Size, Scalar Tint), Lazy<Mat>> backgrounds
+        )
         {
-            // Generate layers
-            var black = new Scalar(0, 0, 0, 255);
-            using var background = new Mat(transparentIcon.Size(), MatType.CV_8UC4).SetTo(black);
+            var settings = _config.ProcessingConfig.InventoryConfig;
+            var bgColor = settings.OptimizeHighlighted ? new Color(255, 255, 255) : item.BackgroundColor.ToColor();
+            var tint = new Scalar(bgColor.B, bgColor.G, bgColor.R, settings.BackgroundAlpha);
+            // Every icon of this size and tint uses the same unchanging background.
+            var background = backgrounds.GetOrAdd(
+                (transparentIcon.Size(), tint),
+                key => new Lazy<Mat>(() => CreateIconBackground(key.Size, key.Tint))
+            ).Value;
+            using var result = transparentIcon.AlphaBlend(background);
 
-            using var cellStream = new MemoryStream(Resources.cell_full_border);
-            using var cellBitmap = new Bitmap(cellStream);
-            using var baseGridCell = cellBitmap.ToMat();
-            using var gridCell = baseGridCell.Repeat(
-                PixelsToSlots(transparentIcon.Width),
-                PixelsToSlots(transparentIcon.Height),
-                -1,
-                -1
-            );
-
-            var optimizeHighlighted = _config.ProcessingConfig.InventoryConfig.OptimizeHighlighted;
-            var bgColor = optimizeHighlighted ? new Color(255, 255, 255) : item.BackgroundColor.ToColor();
-            var bgAlpha = _config.ProcessingConfig.InventoryConfig.BackgroundAlpha;
-            var bgScalar = new Scalar(bgColor.B, bgColor.G, bgColor.R, bgAlpha);
-            using var gridColor = new Mat(transparentIcon.Size(), MatType.CV_8UC4).SetTo(bgScalar);
-
-            using var border = new Mat(transparentIcon.Size(), MatType.CV_8UC4).SetTo(new Scalar(0, 0, 0, 0));
-            var borderRect = new Rect(Vector2.Zero, transparentIcon.Size());
-            border.Rectangle(borderRect, _config.ProcessingConfig.InventoryConfig.GridColor);
-
-            // Blend layers
-            using var blendedGrid = gridCell.AlphaBlend(background);
-            using var tmp1 = blendedGrid.RemoveTransparency();
-            using var tmp2 = gridColor.AlphaBlend(tmp1);
-            using var tmp3 = border.AlphaBlend(tmp2);
-            using var result = transparentIcon.AlphaBlend(tmp3);
-
-            // Add weapon mod icon
             if (item is WeaponMod)
             {
                 using var weaponModIcon = GetWeaponModIcon(item);
@@ -856,8 +859,35 @@ namespace RatEye
                 }
             }
 
-            // Convert to 8UC3 and return
             return result.CvtColor(ColorConversionCodes.BGRA2BGR, 3);
+        }
+
+        private Mat CreateIconBackground(OpenCvSharp.Size size, Scalar tint)
+        {
+            var black = new Scalar(0, 0, 0, 255);
+            using var background = new Mat(size, MatType.CV_8UC4).SetTo(black);
+
+            using var cellStream = new MemoryStream(Resources.cell_full_border);
+            using var cellBitmap = new Bitmap(cellStream);
+            using var baseGridCell = cellBitmap.ToMat();
+            using var gridCell = baseGridCell.Repeat(
+                PixelsToSlots(size.Width),
+                PixelsToSlots(size.Height),
+                -1,
+                -1
+            );
+
+            using var gridColor = new Mat(size, MatType.CV_8UC4).SetTo(tint);
+
+            using var border = new Mat(size, MatType.CV_8UC4).SetTo(new Scalar(0, 0, 0, 0));
+            var borderRect = new Rect(Vector2.Zero, size);
+            border.Rectangle(borderRect, _config.ProcessingConfig.InventoryConfig.GridColor);
+
+            // Blend layers
+            using var blendedGrid = gridCell.AlphaBlend(background);
+            using var tmp1 = blendedGrid.RemoveTransparency();
+            using var tmp2 = gridColor.AlphaBlend(tmp1);
+            return border.AlphaBlend(tmp2);
         }
 
         private Mat GetWeaponModIcon(Item item)
