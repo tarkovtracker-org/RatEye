@@ -627,6 +627,37 @@ public class OpenCvPipelineTests
 	}
 
 	[Fact]
+	public void Stash_outline_fallback_reads_a_slot_with_neutral_dividers_and_ignores_its_empty_neighbor()
+	{
+		using Bitmap source = new(230, 150);
+		using (Graphics graphics = Graphics.FromImage(source))
+		{
+			graphics.Clear(System.Drawing.Color.Black);
+			using Pen grid = new(System.Drawing.Color.FromArgb(95, 101, 108));
+			using SolidBrush background = new(System.Drawing.Color.FromArgb(73, 71, 42));
+			graphics.FillRectangle(background, 12, 37, 83, 83);
+			graphics.DrawRectangle(grid, 11, 36, 84, 84);
+			graphics.DrawRectangle(grid, 95, 36, 84, 84);
+			using Font font = new(FontFamily.GenericSansSerif, 13, FontStyle.Bold, GraphicsUnit.Pixel);
+			graphics.DrawString("Bolts", font, Brushes.White, 54, 39);
+		}
+
+		Config config = CreateProcessingConfig(optimizeHighlighted: true);
+		config.PathConfig.StaticIcons = Path.Combine(Path.GetTempPath(), "RatEye-no-icons-" + Guid.NewGuid());
+		config.PathConfig.TrainedData = Path.Combine(AppContext.BaseDirectory, "Data", "traineddata", "fast");
+		config.ProcessingConfig.Scale = 4f / 3f;
+		config.ProcessingConfig.IconConfig.UseStaticIcons = true;
+		RatStash.Item bolts = new() { Id = "bolts", ShortName = "Bolts", Width = 1, Height = 1 };
+		using RatEyeEngine engine = new(config, RatStash.Database.FromItems([bolts]));
+		using var inventory = engine.NewInventory(source);
+		var icon = inventory.LocateIcon(new Vector2(53, 79));
+
+		Assert.Equal(bolts.Id, icon?.Item?.Id);
+		Assert.Null(inventory.LocateIcon(new Vector2(95, 79))?.Item);
+		Assert.Null(inventory.LocateIcon(new Vector2(137, 79))?.Item);
+	}
+
+	[Fact]
 	public void Low_confidence_icon_verification_skips_ocr_when_secondary_traineddata_is_missing()
 	{
 		string root = Path.Combine(
