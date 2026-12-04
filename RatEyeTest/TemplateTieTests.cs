@@ -25,6 +25,17 @@ public class TemplateTieTests
 		Assert.Equal("wanted", icon.Item?.Id);
 	}
 
+	[Fact]
+	public void A_label_that_corrects_a_close_template_match_anchors_the_result_to_the_slot()
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: true, unrelatedSharesLabel: false);
+		fixture.UseShiftedIncorrectTemplate();
+		using var icon = fixture.NewIcon(position: new Vector2(20, 30));
+
+		Assert.Equal("wanted", icon.Item?.Id);
+		Assert.Equal(new Vector2(28, 38), icon.Position + icon.ItemPosition);
+	}
+
 	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
@@ -287,6 +298,21 @@ public class TemplateTieTests
 				using Font font = new("Arial", 11, FontStyle.Bold, GraphicsUnit.Pixel);
 				graphics.DrawString("53", font, Brushes.White, 9, 57, StringFormat.GenericTypographic);
 			}
+		}
+
+		internal void UseShiftedIncorrectTemplate()
+		{
+			var templates = _engine.Config.IconManager.StaticIcons[Vector2.One];
+			string key = templates.Keys.Single(path => Path.GetFileNameWithoutExtension(path) == "other");
+			foreach (var template in templates.Values)
+				template.Dispose();
+			templates.Clear();
+			using var bitmap = _source.ToMat();
+			using var source = bitmap.CvtColor(ColorConversionCodes.BGRA2BGR);
+			using var shifted = new Mat(source, new Rect(11, 8, 64, 64));
+			var replacement = shifted.Clone();
+			Cv2.Rectangle(replacement, new Rect(56, 55, 5, 5), Scalar.White, -1);
+			templates.Add(key, replacement);
 		}
 
 		internal RatEye.Processing.Icon NewIcon(

@@ -720,10 +720,11 @@ namespace RatEye.Processing
 				if (verifiedItem == null)
 					return;
 
+				bool labelOverridesTemplate = verifyOneCellTitle && _item?.Id != verifiedItem.Id;
 				_item = verifiedItem;
 				_itemExtraInfo = null;
 				_detectionConfidence = 1;
-				if ((anchorToInventorySlot || _wishlistBorder) && _slotBounds.HasValue)
+				if ((anchorToInventorySlot || _wishlistBorder || labelOverridesTemplate) && _slotBounds.HasValue)
 				{
 					// The outline locates the slot. Convert its capture coordinates
 					// to the padded crop's origin, including crops clipped at an image edge.
