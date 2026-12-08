@@ -23,6 +23,8 @@ public class TemplateTieTests
 		Assert.False(icon.TryIdentifyInventoryLabel(requireStrongEvidence: true));
 		Assert.True(icon.TryIdentifyInventoryLabel());
 		Assert.Equal("wanted", icon.Item?.Id);
+		Assert.Equal(1f, icon.DetectionConfidence);
+		Assert.False(icon.TryIdentifyFaintSlot());
 	}
 
 	[Fact]
@@ -34,6 +36,19 @@ public class TemplateTieTests
 
 		Assert.Equal("wanted", icon.Item?.Id);
 		Assert.Equal(new Vector2(28, 38), icon.Position + icon.ItemPosition);
+		Assert.Equal(1f, icon.DetectionConfidence);
+		Assert.False(icon.TryIdentifyFaintSlot());
+	}
+
+	[Fact]
+	public void A_faint_slot_can_be_accepted_by_artwork_for_the_selected_item()
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: false);
+		fixture.UseSingleTemplate("wanted", new Rect(8, 8, 64, 64));
+		using var icon = fixture.NewIcon();
+
+		Assert.True(icon.TryIdentifyFaintSlot());
+		Assert.Equal("wanted", icon.Item?.Id);
 	}
 
 	[Theory]
@@ -300,18 +315,22 @@ public class TemplateTieTests
 			}
 		}
 
-		internal void UseShiftedIncorrectTemplate()
+		internal void UseShiftedIncorrectTemplate() =>
+			UseSingleTemplate("other", new Rect(11, 8, 64, 64), perturb: true);
+
+		internal void UseSingleTemplate(string id, Rect bounds, bool perturb = false)
 		{
 			var templates = _engine.Config.IconManager.StaticIcons[Vector2.One];
-			string key = templates.Keys.Single(path => Path.GetFileNameWithoutExtension(path) == "other");
+			string key = templates.Keys.Single(path => Path.GetFileNameWithoutExtension(path) == id);
 			foreach (var template in templates.Values)
 				template.Dispose();
 			templates.Clear();
 			using var bitmap = _source.ToMat();
 			using var source = bitmap.CvtColor(ColorConversionCodes.BGRA2BGR);
-			using var shifted = new Mat(source, new Rect(11, 8, 64, 64));
-			var replacement = shifted.Clone();
-			Cv2.Rectangle(replacement, new Rect(56, 55, 5, 5), Scalar.White, -1);
+			using var crop = new Mat(source, bounds);
+			var replacement = crop.Clone();
+			if (perturb)
+				Cv2.Rectangle(replacement, new Rect(56, 55, 5, 5), Scalar.White, -1);
 			templates.Add(key, replacement);
 		}
 

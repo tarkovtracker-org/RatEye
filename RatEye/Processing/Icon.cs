@@ -21,6 +21,7 @@ namespace RatEye.Processing
 		private const float OneCellOcrVerificationThreshold = 0.95f;
 		private const float StrongTemplateConfidence = 0.8f;
 		private const float MinimumOcrConfidenceForOverride = 0.75f;
+		private const double MinimumFaintSlotTemplateConfidence = 0.92;
 		private const float MinimumSharedDogtagConfidence = 0.9f;
 		private const float MinimumBlackDivisionLabelConfidence = 0.85f;
 		private const double MinimumDogtagArtworkConfidence = 0.72;
@@ -38,6 +39,7 @@ namespace RatEye.Processing
 		private Item _item;
 		private ItemExtraInfo _itemExtraInfo;
 		private double _bestTemplateConfidence;
+		private string _bestTemplateItemId;
 		private Dictionary<string, (Item Item, Vector2 Position, bool Rotated)> _tiedTemplates;
 		private Item _sharedDogtagCandidate;
 		private bool _wishlistDogtagArtworkChecked;
@@ -338,6 +340,7 @@ namespace RatEye.Processing
 			if (confidence > _bestTemplateConfidence)
 			{
 				_bestTemplateConfidence = confidence;
+				_bestTemplateItemId = item.Id;
 				_detectionConfidence = (float)confidence;
 				_tiedTemplates = null;
 				_item = item;
@@ -495,6 +498,7 @@ namespace RatEye.Processing
 		private void ClearTemplateMatch()
 		{
 			_item = null;
+			_bestTemplateItemId = null;
 			_detectionConfidence = 0;
 			_itemPosition = Vector2.Zero;
 			_rotated = false;
@@ -665,6 +669,16 @@ namespace RatEye.Processing
 			return true;
 		}
 
+		internal bool TryIdentifyFaintSlot()
+		{
+			if (TryIdentifyInventoryLabel(requireStrongEvidence: true))
+				return true;
+
+			SatisfyState(State.Scanned);
+			// OCR can change the item or raise DetectionConfidence without strengthening the artwork match.
+			return _item != null && _item.Id == _bestTemplateItemId && _bestTemplateConfidence >= MinimumFaintSlotTemplateConfidence;
+		}
+
 		private void VerifyLowConfidenceTemplateMatchWithOcr(
 			bool anchorToInventorySlot = false, bool fastInventoryLabel = false, bool requireStrongEvidence = false
 		)
@@ -736,6 +750,7 @@ namespace RatEye.Processing
 				if (_tiedTemplates != null)
 				{
 					var match = _tiedTemplates[verifiedItem.Id];
+					_bestTemplateItemId = verifiedItem.Id;
 					_itemPosition = match.Position;
 					_rotated = match.Rotated;
 					_tiedTemplates = null;

@@ -845,9 +845,7 @@ namespace RatEye.Processing
 				var icon = CreateSlotIcon(slot, new Rect(
 					slot.X - padding, slot.Y - padding, slot.Width + 2 * padding, slot.Height + 2 * padding
 				), reconstructedGrid: true);
-				if (icon.TryIdentifyInventoryLabel(requireStrongEvidence: true))
-					return icon;
-				return icon.Item != null && icon.DetectionConfidence >= 0.92f ? icon : null;
+				return icon.TryIdentifyFaintSlot() ? icon : null;
 			}
 			finally
 			{
