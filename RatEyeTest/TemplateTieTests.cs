@@ -52,6 +52,66 @@ public class TemplateTieTests
 	}
 
 	[Theory]
+	[InlineData("different", "rotated")]
+	[InlineData("tie", null)]
+	[InlineData("oversize", null)]
+	public void Ambiguous_labels_require_distinct_artwork_in_slot_orientation(
+		string artworkComparison, string? expectedItemId
+	)
+	{
+		string root = Path.Combine(Path.GetTempPath(), "RatEye-rotated-artwork-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			using Mat artwork = new(64, 128, MatType.CV_8UC4, new Scalar(25, 25, 25, 255));
+			Cv2.Rectangle(artwork, new Rect(16, 15, 37, 24), new Scalar(190, 70, 30, 255), -1);
+			Cv2.Circle(artwork, new OpenCvSharp.Point(90, 36), 11, new Scalar(30, 160, 210, 255), -1);
+			using Mat tall = new();
+			Cv2.Rotate(artwork, tall, RotateFlags.Rotate90Counterclockwise);
+			if (artworkComparison == "oversize")
+				Cv2.CopyMakeBorder(tall, tall, 0, 32, 0, 0, BorderTypes.Constant, Scalar.Black);
+			Assert.True(Cv2.ImWrite(Path.Combine(root, "rotated.png"), tall));
+
+			using Mat upright = artwork.Clone();
+			if (artworkComparison == "different")
+				Cv2.Rectangle(upright, new Rect(12, 15, 81, 30), new Scalar(20, 210, 40, 255), -1);
+			Assert.True(Cv2.ImWrite(Path.Combine(root, "upright.png"), upright));
+
+			Item[] items = [
+				new() { Id = "upright", ShortName = "TOOLS", Width = 2, Height = 1 },
+				new() { Id = "rotated", ShortName = "TOOLS", Width = 1, Height = 2 },
+			];
+			Config config = new()
+			{
+				PathConfig = new Config.Path { StaticIcons = root },
+				ProcessingConfig = new Config.Processing
+				{
+					UseCache = false,
+					Scale = 1,
+					IconConfig = new Config.Processing.Icon { UseStaticIcons = true },
+				},
+			};
+			using RatEyeEngine engine = new(config, Database.FromItems(items));
+			engine.WarmUpIconTemplates(new Vector2(2, 1));
+			Assert.All(items, item => Assert.NotNull(engine.Config.IconManager.GetIconPath(item)));
+			using Mat capture = new(80, 144, MatType.CV_8UC4, Scalar.Black);
+			using (Mat slot = new(capture, new Rect(8, 8, 128, 64)))
+				artwork.CopyTo(slot);
+			using Bitmap screenshot = capture.ToBitmap();
+			using var icon = new RatEye.Processing.Icon(
+				screenshot, Vector2.Zero, new Vector2(capture.Width, capture.Height), config,
+				ownsIcon: false, slotBounds: new Rectangle(8, 8, 128, 64)
+			);
+
+			Assert.Equal(expectedItemId, icon.FindVerifiedShortNameWithArtwork(items, "TOOLS")?.Id);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
 	public void A_better_rotated_template_replaces_an_earlier_tie(bool hasAlpha) =>

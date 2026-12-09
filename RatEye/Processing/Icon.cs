@@ -457,13 +457,19 @@ namespace RatEye.Processing
 			}
 		}
 
-		private static double ScoreOpaqueArtwork(Mat source, string path, double topFraction, double bottomFraction)
+		private static double ScoreOpaqueArtwork(
+			Mat source, string path, double topFraction, double bottomFraction, bool rotated = false
+		)
 		{
 			if (string.IsNullOrEmpty(path))
 				return double.NaN;
 			using var artwork = Cv2.ImRead(path, ImreadModes.Unchanged);
 			if (artwork.Empty() || artwork.Channels() != 4)
 				return double.NaN;
+			// TemplateMatch undoes a clockwise slot rotation; here orient the artwork
+			// instead, so the mask still excludes the top and bottom of the visible slot.
+			if (rotated)
+				Cv2.Rotate(artwork, artwork, RotateFlags.Rotate90Clockwise);
 			// A template larger than the padded crop cannot represent this slot.
 			if (artwork.Width > source.Width || artwork.Height > source.Height)
 				return double.NegativeInfinity;
@@ -797,7 +803,7 @@ namespace RatEye.Processing
 				: null);
 		}
 
-		private Item FindVerifiedShortNameWithArtwork(IEnumerable<Item> items, string label)
+		internal Item FindVerifiedShortNameWithArtwork(IEnumerable<Item> items, string label)
 		{
 			Item exact = FindVerifiedShortName(items, label);
 			if (exact != null || _tiedTemplates != null || !_slotBounds.HasValue)
@@ -813,15 +819,19 @@ namespace RatEye.Processing
 			SatisfyState(State.Rescaled);
 			using var bitmap = _scaledIcon.ToMat();
 			using var source = bitmap.Channels() == 4 ? bitmap.CvtColor(ColorConversionCodes.BGRA2BGR) : bitmap.Clone();
+			var slotSize = IconSlotSize();
 			// The title determines the candidate set. Compare only opaque artwork away
 			// from the label, the count, and the status glyphs to choose between variants.
 			var ranked = candidates.Select(item => (
 				Item: item,
-				Score: ScoreOpaqueArtwork(source, _config.IconManager.GetIconPath(item), topFraction: 0.2, bottomFraction: 0.8)
+				Score: ScoreOpaqueArtwork(
+					source, _config.IconManager.GetIconPath(item), topFraction: 0.2, bottomFraction: 0.8,
+					rotated: new Vector2(item.GetSlotSize()) != slotSize
+				)
 			)).OrderByDescending(result => result.Score).ToArray();
 			double bestScore = ranked[0].Score;
 			double minimumLead = bestScore >= 0.95 ? 0.06 : 0.10;
-			return ranked.All(result => !double.IsNaN(result.Score) && !double.IsPositiveInfinity(result.Score))
+			return ranked.All(result => !double.IsNaN(result.Score) && !double.IsInfinity(result.Score))
 				&& bestScore >= 0.80 && bestScore - ranked[1].Score >= minimumLead
 				? ranked[0].Item
 				: null;
