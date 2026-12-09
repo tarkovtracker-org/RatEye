@@ -23,6 +23,92 @@ public class TemplateTieTests
 		Assert.False(icon.TryIdentifyInventoryLabel(requireStrongEvidence: true));
 		Assert.True(icon.TryIdentifyInventoryLabel());
 		Assert.Equal("wanted", icon.Item?.Id);
+		Assert.Equal(1f, icon.DetectionConfidence);
+		Assert.False(icon.TryIdentifyFaintSlot());
+	}
+
+	[Fact]
+	public void A_label_that_corrects_a_close_template_match_anchors_the_result_to_the_slot()
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: true, unrelatedSharesLabel: false);
+		fixture.UseShiftedIncorrectTemplate();
+		using var icon = fixture.NewIcon(position: new Vector2(20, 30));
+
+		Assert.Equal("wanted", icon.Item?.Id);
+		Assert.Equal(new Vector2(28, 38), icon.Position + icon.ItemPosition);
+		Assert.Equal(1f, icon.DetectionConfidence);
+		Assert.False(icon.TryIdentifyFaintSlot());
+	}
+
+	[Fact]
+	public void A_faint_slot_can_be_accepted_by_artwork_for_the_selected_item()
+	{
+		using Fixture fixture = new(sameLabel: false, trainedData: false);
+		fixture.UseSingleTemplate("wanted", new Rect(8, 8, 64, 64));
+		using var icon = fixture.NewIcon();
+
+		Assert.True(icon.TryIdentifyFaintSlot());
+		Assert.Equal("wanted", icon.Item?.Id);
+	}
+
+	[Theory]
+	[InlineData("different", "rotated")]
+	[InlineData("tie", null)]
+	[InlineData("oversize", null)]
+	public void Ambiguous_labels_require_distinct_artwork_in_slot_orientation(
+		string artworkComparison, string? expectedItemId
+	)
+	{
+		string root = Path.Combine(Path.GetTempPath(), "RatEye-rotated-artwork-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			using Mat artwork = new(64, 128, MatType.CV_8UC4, new Scalar(25, 25, 25, 255));
+			Cv2.Rectangle(artwork, new Rect(16, 15, 37, 24), new Scalar(190, 70, 30, 255), -1);
+			Cv2.Circle(artwork, new OpenCvSharp.Point(90, 36), 11, new Scalar(30, 160, 210, 255), -1);
+			using Mat tall = new();
+			Cv2.Rotate(artwork, tall, RotateFlags.Rotate90Counterclockwise);
+			if (artworkComparison == "oversize")
+				Cv2.CopyMakeBorder(tall, tall, 0, 32, 0, 0, BorderTypes.Constant, Scalar.Black);
+			Assert.True(Cv2.ImWrite(Path.Combine(root, "rotated.png"), tall));
+
+			using Mat upright = artwork.Clone();
+			if (artworkComparison == "different")
+				Cv2.Rectangle(upright, new Rect(12, 15, 81, 30), new Scalar(20, 210, 40, 255), -1);
+			Assert.True(Cv2.ImWrite(Path.Combine(root, "upright.png"), upright));
+
+			Item[] items = [
+				new() { Id = "upright", ShortName = "TOOLS", Width = 2, Height = 1 },
+				new() { Id = "rotated", ShortName = "TOOLS", Width = 1, Height = 2 },
+			];
+			Config config = new()
+			{
+				PathConfig = new Config.Path { StaticIcons = root },
+				ProcessingConfig = new Config.Processing
+				{
+					UseCache = false,
+					Scale = 1,
+					IconConfig = new Config.Processing.Icon { UseStaticIcons = true },
+				},
+			};
+			using RatEyeEngine engine = new(config, Database.FromItems(items));
+			engine.WarmUpIconTemplates(new Vector2(2, 1));
+			Assert.All(items, item => Assert.NotNull(engine.Config.IconManager.GetIconPath(item)));
+			using Mat capture = new(80, 144, MatType.CV_8UC4, Scalar.Black);
+			using (Mat slot = new(capture, new Rect(8, 8, 128, 64)))
+				artwork.CopyTo(slot);
+			using Bitmap screenshot = capture.ToBitmap();
+			using var icon = new RatEye.Processing.Icon(
+				screenshot, Vector2.Zero, new Vector2(capture.Width, capture.Height), config,
+				ownsIcon: false, slotBounds: new Rectangle(8, 8, 128, 64)
+			);
+
+			Assert.Equal(expectedItemId, icon.FindVerifiedShortNameWithArtwork(items, "TOOLS")?.Id);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
 	}
 
 	[Theory]
@@ -287,6 +373,25 @@ public class TemplateTieTests
 				using Font font = new("Arial", 11, FontStyle.Bold, GraphicsUnit.Pixel);
 				graphics.DrawString("53", font, Brushes.White, 9, 57, StringFormat.GenericTypographic);
 			}
+		}
+
+		internal void UseShiftedIncorrectTemplate() =>
+			UseSingleTemplate("other", new Rect(11, 8, 64, 64), perturb: true);
+
+		internal void UseSingleTemplate(string id, Rect bounds, bool perturb = false)
+		{
+			var templates = _engine.Config.IconManager.StaticIcons[Vector2.One];
+			string key = templates.Keys.Single(path => Path.GetFileNameWithoutExtension(path) == id);
+			foreach (var template in templates.Values)
+				template.Dispose();
+			templates.Clear();
+			using var bitmap = _source.ToMat();
+			using var source = bitmap.CvtColor(ColorConversionCodes.BGRA2BGR);
+			using var crop = new Mat(source, bounds);
+			var replacement = crop.Clone();
+			if (perturb)
+				Cv2.Rectangle(replacement, new Rect(56, 55, 5, 5), Scalar.White, -1);
+			templates.Add(key, replacement);
 		}
 
 		internal RatEye.Processing.Icon NewIcon(
