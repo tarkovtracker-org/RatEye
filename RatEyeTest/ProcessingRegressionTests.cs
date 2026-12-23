@@ -145,20 +145,26 @@ public class ProcessingRegressionTests
 		);
 	}
 
-	[Fact]
-	public void Toothpaste_inventory_alias_rejects_ambiguous_and_partial_labels()
+	[Theory]
+	[InlineData("Toothpast", "Toothpaste")]
+	[InlineData("AKS-74U b", "AKS-74U bak.")]
+	[InlineData("Bunkhous", "Bunkhouse")]
+	[InlineData("Mosin MN", "Mosin MNG")]
+	[InlineData("Shestyork", "Shestyorka")]
+	[InlineData("Ultra Nosl", "Ultra Nosler")]
+	public void Inventory_alias_rejects_ambiguous_and_partial_labels(string visibleLabel, string catalogLabel)
 	{
-		RatStash.Item toothpaste = new() { Id = "toothpaste", ShortName = "Toothpaste" };
+		RatStash.Item item = new() { Id = "target", ShortName = catalogLabel };
 		RatStash.Item other = new() { Id = "other", ShortName = "Ortodontox" };
-		RatStash.Item conflictingLabel = new() { Id = "conflict", ShortName = "Toothpast" };
+		RatStash.Item conflictingLabel = new() { Id = "conflict", ShortName = visibleLabel };
 		Assert.Same(
-			toothpaste,
-			RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste, other], "Toothpast", allowInventoryAlias: true)
+			item,
+			RatEye.Processing.Icon.FindUniqueExactShortName([item, other], visibleLabel, allowInventoryAlias: true)
 		);
-		Assert.Null(RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste], "Toothpast"));
-		Assert.Null(RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste], "Toothpas", allowInventoryAlias: true));
+		Assert.Null(RatEye.Processing.Icon.FindUniqueExactShortName([item], visibleLabel));
+		Assert.Null(RatEye.Processing.Icon.FindUniqueExactShortName([item], visibleLabel[..^1], allowInventoryAlias: true));
 		Assert.Null(
-			RatEye.Processing.Icon.FindUniqueExactShortName([toothpaste, conflictingLabel], "Toothpast", allowInventoryAlias: true)
+			RatEye.Processing.Icon.FindUniqueExactShortName([item, conflictingLabel], visibleLabel, allowInventoryAlias: true)
 		);
 	}
 
